@@ -1,0 +1,112 @@
+---
+title: LOD and mesh simplification
+summary: THREE.LOD distance switching and hysteresis, generating lower-detail meshes with SimplifyModifier, and what LOD cannot do with InstancedMesh or BatchedMesh.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/objects/LOD.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/LOD.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 examples/jsm/modifiers/SimplifyModifier.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/modifiers/SimplifyModifier.js
+  - title: three.js r187 examples/jsm/utils/BufferGeometryUtils.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js
+  - title: three.js r186 examples/jsm/modifiers/SimplifyModifier.js
+    url: https://github.com/mrdoob/three.js/blob/r186/examples/jsm/modifiers/SimplifyModifier.js
+  - title: three.js r185 examples/jsm/modifiers/SimplifyModifier.js
+    url: https://github.com/mrdoob/three.js/blob/r185/examples/jsm/modifiers/SimplifyModifier.js
+  - title: three.js r187 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
+  - title: three.js r187 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
+related: [draw-calls-and-instancing, procedural-geometry, gltf-export-from-three, disposal-and-memory]
+tags: [performance, geometry, lod]
+---
+
+## Mental model
+
+Level of detail trades vertex count for distance: a prop that covers 20 pixels does not need 50,000 triangles. A `LOD` object holds several versions of the same thing, each tagged with the camera distance at which it takes over, and shows exactly one of them.
+
+`LOD` is only a visibility switch. It does not make meshes, merge anything, or reduce draw calls. Its saving is vertex and triangle throughput, which matters for dense geometry and expensive vertex shaders. If your scene is limited by draw calls, LOD does nothing for you; see [draw-calls-and-instancing](/wiki/draw-calls-and-instancing).
+
+Distance is measured from the camera position to the `LOD` object's world position (one point, not a bounding volume), divided by `camera.zoom`. A very large LOD object can therefore pick a level that looks wrong for its near side.
+
+## In code (r187)
+
+### LOD
+
+```js
+import * as THREE from 'three';
+
+const lod = new THREE.LOD();
+// addLevel(object, distance = 0, hysteresis = 0). Levels are kept sorted by distance.
+lod.addLevel(highMesh, 0);
+lod.addLevel(midMesh, 25, 0.1);
+lod.addLevel(lowMesh, 80, 0.1);
+scene.add(lod);
+
+lod.getCurrentLevel();                  // index of the active level
+lod.getObjectForDistance(40);           // object for a given distance, no side effects
+```
+
+`addLevel` also `add`s the object as a child. `removeLevel(distance)` removes by exact distance and returns a boolean.
+
+**Automatic update.** With `autoUpdate = true` (default), `WebGLRenderer` calls `lod.update(camera)` while collecting render items, using the camera you pass to `render()`. Set `lod.autoUpdate = false` and call `lod.update(camera)` yourself if you want to drive it from a different camera (for example a gameplay camera while a debug camera is rendering) or skip it on frames where nothing moved.
+
+**Hysteresis.** `update` compares distance to each level's threshold, but if that level is already visible the threshold is lowered by `distance * hysteresis`. With `addLevel(mid, 25, 0.1)` the mid mesh appears at 25 and stays until the camera comes in to 22.5. This stops a mesh at the boundary from flickering between levels when the camera jitters.
+
+**Raycasting.** `LOD.raycast` tests only the object for the current distance, so pick results follow what is on screen.
+
+### Generating levels in code
+
+```js
+import { SimplifyModifier } from 'three/addons/modifiers/SimplifyModifier.js';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+
+const modifier = new SimplifyModifier();
+// weld first: modify() measures `count` against the welded vertex count
+const full = mergeVertices(new THREE.IcosahedronGeometry(1, 6));
+const vertexCount = full.getAttribute('position').count;
+
+// count = approximate number of vertices to REMOVE, not to keep
+const mid = await modifier.modify(full, Math.floor(vertexCount * 0.5));
+const low = await modifier.modify(full, Math.floor(vertexCount * 0.9));
+
+const mat = new THREE.MeshStandardMaterial({ color: 0x88aaff });
+const lod = new THREE.LOD();
+lod.addLevel(new THREE.Mesh(full, mat), 0);
+lod.addLevel(new THREE.Mesh(mid, mat), 20, 0.1);
+lod.addLevel(new THREE.Mesh(low, mat), 60, 0.1);
+```
+
+What `SimplifyModifier.modify(geometry, count)` does in r187:
+
+- It is **async** and returns a new `BufferGeometry`; the input is untouched. Await it.
+- It uses the meshoptimizer WebAssembly simplifier. It waits for the module's `ready` promise on the first call, which is a one-time startup cost, then each call is CPU work proportional to the mesh size. Run generation at load time, not per frame, and cache the results.
+- Non-indexed geometry is welded with `mergeVertices` first, because edge collapse needs shared vertices, and `count` is then relative to the welded vertex count. Hard-edged meshes with duplicated vertices (split normals or UV seams) are welded only where all attributes match.
+- `normal` and `uv` take part in the error metric (weights 0.25 per normal component, 0.5 per UV component), so collapses that distort shading or texture seams are penalized. Other attributes are carried along (copied for surviving vertices) but do not influence which edges collapse.
+- Only `geometry.attributes` and the index are rebuilt. `groups` (multi-material), `morphAttributes`, `userData` and bounding volumes are not copied. Simplify single-material, non-morphing meshes, or rebuild groups yourself.
+- The result is approximate: the target is an index count derived from `count`, never below one triangle.
+
+### Instances and batches
+
+`LOD` works on the object as a whole, so it cannot give every instance of an `InstancedMesh` its own level. Putting an `InstancedMesh` inside a `LOD` switches all instances together, based on one distance to the LOD's origin. Neither `InstancedMesh` nor `BatchedMesh` has any built-in LOD.
+
+Two workable patterns:
+
+1. **Bucketed InstancedMeshes.** Keep one `InstancedMesh` per level, and each frame (or when the camera moves enough) sort instances into buckets by distance, writing matrices with `setMatrixAt` and setting `mesh.count` to the bucket size, then `instanceMatrix.needsUpdate = true`. Cost: O(n) CPU per update and one draw call per level.
+2. **BatchedMesh with `setGeometryIdAt`.** Add each level as a geometry (`addGeometry`), create instances, and switch an instance's geometry per frame with `batched.setGeometryIdAt(instanceId, levelGeometryId)`. One draw call, per-instance LOD, but you do the distance test, and geometries share one vertex/index budget (`maxVertexCount`, `maxIndexCount` in the constructor).
+
+## Pitfalls
+
+- **Popping.** Hard switches are visible. Use hysteresis for flicker, and choose distances where the screen-space difference is small. There is no cross-fade built in.
+- **Shadows.** Shadow maps render the scene from the light camera. Which level is visible is decided by the main camera's `update`, and the same level casts the shadow, so low levels cast coarser shadows. Usually acceptable; keep silhouettes close.
+- **Empty levels from a non-indexed source.** `count` is measured against the vertex count after welding. Built-in primitives such as `IcosahedronGeometry`, and any `toNonIndexed()` output, shrink several times when welded (2940 to 513 for `IcosahedronGeometry(1, 6)`), so a count taken from the raw `position.count` asks to remove more vertices than exist and returns an empty geometry. Weld with `mergeVertices` first and compute `count` from the welded geometry.
+- **Forgetting to await.** `modify` returns a Promise since r186. Passing the promise to `new Mesh` fails at render time with an unhelpful geometry error.
+- **Memory.** Every level is its own GPU geometry; share the material and dispose dropped levels (see [disposal-and-memory](/wiki/disposal-and-memory)).
+- **Exporting a LOD.** `GLTFExporter` writes it as a plain group and, with `onlyVisible` on, only the currently visible level (see [gltf-export-from-three](/wiki/gltf-export-from-three)).
+
+## Version notes
+
+- **r186**: `SimplifyModifier.modify` became `async` and is built on meshoptimizer. In r185 it was a synchronous method (`modify( geometry, count ) {`) with no meshopt import; in r186 it is `async modify( geometry, count )` and the file documents `await modifier.modify( geometry, count )`. Code written for r185 that uses the return value directly breaks.

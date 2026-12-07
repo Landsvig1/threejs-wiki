@@ -1,0 +1,76 @@
+---
+title: Tone mapping
+summary: Mapping HDR linear lighting into displayable SDR range with ACESFilmic, AgX, and Neutral, plus exposure and baked-lighting interaction.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
+  - title: three.js r187 src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
+  - title: three.js r187 examples/jsm/postprocessing/OutputPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js
+  - title: three.js docs - WebGLRenderer
+    url: https://threejs.org/docs/pages/WebGLRenderer.html
+related: [color-management, materials-pbr, baked-lighting-pipeline]
+tags: [rendering, tone-mapping]
+---
+
+## Mental model
+
+Real-time lighting runs in high dynamic range (HDR): a bright sun or specular highlight can easily reach linear values of `5.0` or `20.0`, while a standard display only shows `0.0` to `1.0`. Without tone mapping (`THREE.NoToneMapping`, the `WebGLRenderer` default), anything above `1.0` clips hard to white per channel, producing flat, blown-out highlights and harsh hue shifts.
+
+Tone mapping compresses HDR linear values down into `[0, 1]` before `outputColorSpace` converts them to sRGB. `renderer.toneMappingExposure` (default `1.0`) scales scene brightness before the tone curve runs.
+
+Three tone-mapping operators cover almost all modern work:
+
+- **`THREE.AgXToneMapping`**: Desaturates bright highlights smoothly toward white instead of skewing them toward neon yellow or magenta. Matches Blender's default AgX view transform and works well for realistic, sunlit, or HDR-lit scenes.
+- **`THREE.NeutralToneMapping`**: Implements Khronos PBR Neutral. Preserves base albedo hue and saturation in the midtones while compressing only the top end, making it the right choice for product configurators and e-commerce where brand colors must stay accurate.
+- **`THREE.ACESFilmicToneMapping`**: High-contrast filmic curve common in older tutorials. Pushes midtone contrast harder and shifts bright reds/blues more noticeably than AgX.
+
+### Interaction with baked lighting
+
+When you bake lighting in Blender into a float image and export it to PNG or WebP with "Save as Render" (`img.save_render()`), Blender applies its view transform (such as AgX) on export. Leaving `material.toneMapped = true` (the `Material` default) on an unlit `MeshBasicMaterial` displaying that texture runs three.js tone mapping a second time, crushing shadows and dulling highlights. Set `toneMapped: false` on materials displaying pre-tone-mapped baked textures, or bake to linear HDR (`.exr`) if you want three.js to control exposure and tone mapping at runtime.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.toneMapping = THREE.AgXToneMapping;
+renderer.toneMappingExposure = 1.0;
+
+// Pre-baked, already tone-mapped sRGB texture: opt out of a second pass
+const bakedColorTexture = new THREE.TextureLoader().load('/textures/baked.png');
+bakedColorTexture.colorSpace = THREE.SRGBColorSpace;
+const bakedMaterial = new THREE.MeshBasicMaterial({
+  map: bakedColorTexture,
+  toneMapped: false,
+});
+
+// Live PBR material: stays toneMapped = true (default)
+const pbrMaterial = new THREE.MeshStandardMaterial({
+  color: 0xd97706,
+  roughness: 0.35,
+});
+```
+
+When using `EffectComposer`, tone mapping only runs automatically when rendering directly to the screen. Keep `renderer.toneMapping` configured as above and place `OutputPass` last in the composer chain so it applies both tone mapping and `outputColorSpace` conversion once at the end. This is the `EffectComposer` route. Since r182 the renderer can also run effects itself (`outputBufferType: THREE.HalfFloatType` plus `renderer.setEffects(passes)`); it applies tone mapping and `outputColorSpace` automatically and warns if you add `OutputPass` there (see [post-processing](/wiki/post-processing)).
+
+## Pitfalls
+
+- **Double tone mapping baked scenes**: Leaving `toneMapped: true` on a `MeshBasicMaterial` carrying a Blender-baked sRGB texture makes the scene look muddy and overly dark compared to the Blender render.
+- **Expecting `ACESFilmic` to match brand hex colors**: `ACESFilmicToneMapping` boosts contrast and shifts saturated hues. Use `NeutralToneMapping` when color accuracy matters.
+- **Changing `toneMappingExposure` with `NoToneMapping`**: `toneMappingExposure` is ignored when `renderer.toneMapping === THREE.NoToneMapping`.
+- **`material.toneMapped = false` does not work with `OutputPass`**: `OutputPass` tone-maps the entire post-processing framebuffer at once, ignoring per-material `toneMapped` flags. Render un-tone-mapped overlays or baked layers in a separate pass after `OutputPass` (with `renderer.autoClear = false`) if you mix them with `EffectComposer`.
+
+## Version notes
+
+- **r160**: `THREE.AgXToneMapping` was added (with a `[0, 1]` gamut clamp added in **r161**).
+- **r162**: `THREE.NeutralToneMapping` was added for `WebGLRenderer` (support on `WebGPURenderer` arrived later in **r166**).
+- **r155**: Renderer tone mapping stopped running during offscreen `WebGLRenderTarget` passes; post-processing pipelines require `OutputPass` at the end.

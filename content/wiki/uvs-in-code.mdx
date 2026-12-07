@@ -1,0 +1,165 @@
+---
+title: UVs in code
+summary: Writing uv attributes by hand, planar, box and cylindrical projection, texel density, and a second UV set (uv1) for AO and light maps with texture.channel.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
+  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r187 src/renderers/webgl/WebGLProgram.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js
+  - title: three.js r187 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
+  - title: three.js r187 src/materials/MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js
+  - title: three.js r187 src/geometries/CylinderGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/CylinderGeometry.js
+related: [procedural-geometry, procedural-textures, baked-lighting-pipeline, materials-pbr]
+tags: [geometry, textures, uv, code]
+---
+
+## Mental model
+
+UVs are 2D coordinates stored per vertex that say where on a texture each vertex sits. `(0, 0)` is the bottom-left of the image and `(1, 1)` the top-right (for textures with the default `flipY`). The rasterizer interpolates UVs across each triangle, and the fragment shader uses the result to look up the texture.
+
+Two properties matter beyond "it maps":
+
+- **Continuity.** Neighbouring triangles that share a vertex share its UV. Where the texture must be cut (a cylinder seam, a box edge), the vertex is duplicated with a different UV. That duplication is a UV seam.
+- **Density.** The ratio of texture pixels to world-space surface is the texel density. Uniform density keeps detail the same size everywhere. If one face covers `0..1` for a 2 m wall and another covers `0..1` for a 20 cm trim, the trim is ten times sharper.
+
+A mesh can carry several UV sets. `uv` (channel 0) is for tiling surface maps. `uv1` (channel 1) is conventionally a unique, non-overlapping layout for AO and light maps, because baked light cannot tile.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+// 1. By hand: a quad whose texture repeats 3 times along X
+const g = new THREE.BufferGeometry();
+g.setAttribute('position', new THREE.BufferAttribute(
+  new Float32Array([0, 0, 0,  3, 0, 0,  3, 1, 0,  0, 1, 0]), 3));
+g.setAttribute('uv', new THREE.BufferAttribute(
+  new Float32Array([0, 0,  3, 0,  3, 1,  0, 1]), 2)); // needs RepeatWrapping
+g.setIndex([0, 1, 2, 0, 2, 3]);
+
+// 2. Projections write into an existing geometry's uv
+function planarUV(geo, scale = 1) {            // project along Z onto XY
+  const p = geo.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    uv[i * 2] = p.getX(i) * scale;
+    uv[i * 2 + 1] = p.getY(i) * scale;
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+function cylindricalUV(geo, scale = 1) {      // requires non-indexed geometry
+  const p = geo.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    uv[i * 2] = Math.atan2(p.getZ(i), p.getX(i)) / (2 * Math.PI) + 0.5;
+    uv[i * 2 + 1] = p.getY(i) * scale;
+  }
+  // fix the wrap: if a triangle spans the seam, push its low-u vertices up by 1
+  for (let t = 0; t < p.count; t += 3) {
+    const us = [uv[t * 2], uv[(t + 1) * 2], uv[(t + 2) * 2]];
+    if (Math.max(...us) - Math.min(...us) > 0.5) {
+      for (let k = 0; k < 3; k++) if (us[k] < 0.5) uv[(t + k) * 2] += 1;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+function boxUV(geo, scale = 1) {              // requires non-indexed geometry
+  const p = geo.attributes.position;
+  const uv = new Float32Array(p.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  for (let t = 0; t < p.count; t += 3) {
+    a.fromBufferAttribute(p, t); b.fromBufferAttribute(p, t + 1); c.fromBufferAttribute(p, t + 2);
+    n.subVectors(c, b).cross(a.clone().sub(b)).normalize();
+    const ax = Math.abs(n.x), ay = Math.abs(n.y), az = Math.abs(n.z);
+    for (let k = 0; k < 3; k++) {
+      const v = [a, b, c][k];
+      const [u, w] = ax >= ay && ax >= az ? [v.z, v.y] : ay >= az ? [v.x, v.z] : [v.x, v.y];
+      uv[(t + k) * 2] = u * scale;
+      uv[(t + k) * 2 + 1] = w * scale;
+    }
+  }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+// 3. Texel density: pixels per world unit, averaged over the mesh
+function texelDensity(geo, texSize) {
+  const p = geo.attributes.position, uv = geo.attributes.uv;
+  const [a, b, c] = [new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()];
+  let worldArea = 0, uvArea = 0;
+  for (let t = 0; t < p.count; t += 3) {
+    a.fromBufferAttribute(p, t); b.fromBufferAttribute(p, t + 1); c.fromBufferAttribute(p, t + 2);
+    worldArea += b.clone().sub(a).cross(c.clone().sub(a)).length() / 2;
+    const [x0, y0, x1, y1, x2, y2] = [0, 1, 2].flatMap((k) => [uv.getX(t + k), uv.getY(t + k)]);
+    uvArea += Math.abs((x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)) / 2;
+  }
+  return Math.sqrt(uvArea / worldArea) * texSize;
+}
+
+// 4. A second UV set for AO: a 3x2 atlas, one cell per box direction
+function boxAtlasUV1(geo) {                    // non-indexed; each cell must not self-overlap
+  const p = geo.attributes.position;
+  const cell = new Int8Array(p.count / 3), planar = new Float32Array(p.count * 2);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3();
+  const lo = Array.from({ length: 6 }, () => [Infinity, Infinity]);
+  const hi = Array.from({ length: 6 }, () => [-Infinity, -Infinity]);
+  for (let t = 0; t < p.count; t += 3) {
+    a.fromBufferAttribute(p, t); b.fromBufferAttribute(p, t + 1); c.fromBufferAttribute(p, t + 2);
+    n.subVectors(c, b).cross(a.clone().sub(b));
+    const [ax, ay, az] = [Math.abs(n.x), Math.abs(n.y), Math.abs(n.z)];
+    const axis = ax >= ay && ax >= az ? 0 : ay >= az ? 1 : 2;
+    const id = axis * 2 + (n.getComponent(axis) < 0 ? 1 : 0);
+    cell[t / 3] = id;
+    [a, b, c].forEach((v, k) => {
+      const u = axis === 0 ? v.z : v.x, w = axis === 1 ? v.z : v.y;
+      planar[(t + k) * 2] = u; planar[(t + k) * 2 + 1] = w;
+      lo[id][0] = Math.min(lo[id][0], u); hi[id][0] = Math.max(hi[id][0], u);
+      lo[id][1] = Math.min(lo[id][1], w); hi[id][1] = Math.max(hi[id][1], w);
+    });
+  }
+  const uv1 = new Float32Array(p.count * 2), pad = 0.02;
+  for (let t = 0; t < p.count; t += 3) {
+    const id = cell[t / 3];
+    for (let k = 0; k < 3; k++) {
+      const i = (t + k) * 2;
+      const nu = (planar[i] - lo[id][0]) / (hi[id][0] - lo[id][0] || 1);
+      const nv = (planar[i + 1] - lo[id][1]) / (hi[id][1] - lo[id][1] || 1);
+      uv1[i] = ((id % 3) + pad + nu * (1 - 2 * pad)) / 3;
+      uv1[i + 1] = (Math.floor(id / 3) + pad + nv * (1 - 2 * pad)) / 2;
+    }
+  }
+  geo.setAttribute('uv1', new THREE.BufferAttribute(uv1, 2));
+}
+
+const geo = new THREE.BoxGeometry(2, 1, 1).toNonIndexed();
+boxAtlasUV1(geo);
+const ao = new THREE.TextureLoader().load('/textures/box-ao.png');
+ao.channel = 1;                                // read uv1, not uv
+const mat = new THREE.MeshStandardMaterial({ aoMap: ao });
+```
+
+The attribute name and the texture channel must agree: `texture.channel` of `0` reads `uv`, `1` reads `uv1`, `2` reads `uv2`, `3` reads `uv3`. The channel is a property of each texture, not of the material, so a `map` on channel 0 and an `aoMap` on channel 1 coexist in one material.
+
+## Pitfalls
+
+- **Flipped or mirrored textures.** V runs bottom-to-top. Image-space code (canvas rows) counts top-to-bottom. Mismatches show as an upside-down texture or text mirrored on back faces. Fix the data, or use `texture.flipY` before first upload for loaded images.
+- **Indexed geometry with projected UVs.** A cube corner vertex shared by three faces gets one UV, so two faces smear. Projection code that picks a direction per triangle needs a non-indexed geometry (call `toNonIndexed()`).
+- **Cylindrical seam streak.** `atan2` jumps from `1` back to `0` inside one triangle, which interpolates the whole texture across a thin strip. The seam fix above needs `wrapS = THREE.RepeatWrapping` to display `u` above 1 correctly.
+- **`aoMap` appears to do nothing.** If `channel` stays `0` the map reads `uv` and the AO is stretched over the tiling UVs. If `channel = 1` but the geometry has no `uv1`, the shader has no per-vertex data for it and the whole mesh samples a single texel, so the AO looks like a flat tint. Check both.
+- **Overlapping `uv1` bakes wrongly.** Baked AO or light must have each surface point own distinct texels. Box and planar projection overlap on any shape where two faces project onto the same cell (stairs, an L-shaped extrusion, any concavity). The result is shared, wrong shading.
+- **Bleeding at atlas borders.** Mipmapping and linear filtering blend neighbours across cell borders, so keep a margin (2 to 4 percent here) or disable mipmaps for the baked texture.
+- **No island packing.** The atlas above gives each direction one rectangle. Curved or organic meshes fragment into hundreds of tiny, stretched islands, so use a real unwrapper (Blender, xatlas) for those and export `uv1` through glTF.
+
+## Version notes
+
+- **r151**: `Texture.channel` was added. Evidence: absent in `three@0.150.0` `src/textures/Texture.js`, present in 0.151.0, where channel `1` selected the attribute `uv2`.
+- **r152**: channel `1` selects `uv1` (`WebGLPrograms.js` returns `uv1`, `uv2`, `uv3`), and the geometry attribute is named `uv1`. Code written for r151 and earlier using `uv2` needs renaming.

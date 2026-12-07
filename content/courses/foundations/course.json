@@ -1,0 +1,105 @@
+{
+  "slug": "foundations",
+  "title": "Foundations",
+  "summary": "From an empty canvas to a lit, color-correct scene that stays fast and frees its memory, on three.js r187.",
+  "level": "beginner",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "renderer",
+      "title": "Renderer, canvas and the frame loop",
+      "page": "renderer-setup",
+      "goal": "Set up a WebGLRenderer that fills its container, stays sharp on high-DPI screens and resizes correctly.",
+      "exercise": "Create a page with a renderer, a PerspectiveCamera and one spinning cube driven by setAnimationLoop and THREE.Timer. Resize the window and check the cube never stretches.",
+      "check": [
+        "Why cap the pixel ratio instead of passing window.devicePixelRatio straight through?",
+        "Which two things must change on resize, and which method makes the camera pick up the new aspect?",
+        "Why does THREE.Timer need update() each frame before getDelta()?"
+      ]
+    },
+    {
+      "id": "scene-graph",
+      "title": "Scene graph and transforms",
+      "page": "scene-graph-and-transforms",
+      "goal": "Reason about local versus world space and place objects reliably inside nested groups.",
+      "exercise": "Build a small turret: a base Group, a rotating head as its child, a barrel as the head's child. Rotate the head and log the barrel tip's world position each frame.",
+      "check": [
+        "What does matrixWorld combine, and when is it updated?",
+        "Why can Box3.setFromObject see stale values right after you move a parent?",
+        "When would you reach for quaternions instead of Euler angles?"
+      ]
+    },
+    {
+      "id": "materials",
+      "title": "Materials and PBR",
+      "page": "materials-pbr",
+      "goal": "Choose the right material for the job and make PBR materials look correct with an environment map.",
+      "exercise": "Render three spheres with MeshStandardMaterial at roughness 0.1, 0.5 and 0.9, first without and then with a RoomEnvironment PMREM as scene.environment. Compare.",
+      "check": [
+        "Why does a metallic MeshStandardMaterial look black without an environment?",
+        "When is MeshBasicMaterial the right choice in a lit game?",
+        "What must you keep around to free the PMREM later?"
+      ]
+    },
+    {
+      "id": "lights-shadows",
+      "title": "Lights and shadows",
+      "page": "lights-and-shadows",
+      "goal": "Add a shadow-casting directional light whose shadow camera fits the scene and shows no acne or peter-panning.",
+      "exercise": "Add a DirectionalLight with shadows to the turret scene, show its shadow camera with CameraHelper and shrink the frustum until it just covers the ground. Tune bias and normalBias until acne disappears.",
+      "check": [
+        "Why does a tighter shadow camera frustum give sharper shadows?",
+        "What artifact does too little bias cause, and what does too much cause?",
+        "Why do pre-r155 light intensities look wrong today?"
+      ]
+    },
+    {
+      "id": "color",
+      "title": "Color management",
+      "page": "color-management",
+      "goal": "Keep color textures in sRGB, data textures linear, and get output that matches the source art.",
+      "exercise": "Load one albedo and one normal texture with TextureLoader. Render once with correct colorSpace settings and once with both left at the default, then describe the difference.",
+      "check": [
+        "Which textures get SRGBColorSpace and which stay NoColorSpace?",
+        "What does GLTFLoader already set for you?",
+        "What does double sRGB encoding look like on screen?"
+      ]
+    },
+    {
+      "id": "tone-mapping",
+      "title": "Tone mapping",
+      "page": "tone-mapping",
+      "goal": "Pick a tone mapping operator on purpose and avoid tone mapping baked lighting twice.",
+      "exercise": "Render the same bright scene with ACESFilmic, AgX and Neutral tone mapping and two exposure values. Write one sentence per operator on when you would use it.",
+      "check": [
+        "Why does toneMappingExposure do nothing with NoToneMapping?",
+        "When should a material set toneMapped to false?",
+        "Why does per-material toneMapped not help once OutputPass runs?"
+      ]
+    },
+    {
+      "id": "draw-calls",
+      "title": "Draw calls and instancing",
+      "page": "draw-calls-and-instancing",
+      "goal": "Measure draw calls and cut them with InstancedMesh, BatchedMesh or merged geometry.",
+      "exercise": "Place 2,000 trees as separate meshes, read renderer.info.render.calls, then switch to one InstancedMesh and read it again.",
+      "check": [
+        "When does InstancedMesh fit and when does BatchedMesh fit better?",
+        "Why can a whole InstancedMesh disappear after you move instances?",
+        "How do you count draw calls correctly when using EffectComposer?"
+      ]
+    },
+    {
+      "id": "disposal",
+      "title": "Disposal and memory",
+      "page": "disposal-and-memory",
+      "goal": "Tear down a scene without leaking GPU memory and prove it with renderer.info.memory.",
+      "exercise": "Add a button that removes the tree scene and rebuilds it. Click it ten times while watching renderer.info.memory, then fix the leak until the counters return to the same values.",
+      "check": [
+        "Why does removing a mesh from the scene not free its geometry?",
+        "What does Object3D.dispose() free, and what does it leave alone?",
+        "Where do ShaderMaterial textures hide from a simple dispose loop?"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+---
+title: Scene graph and transforms
+summary: Objects form a tree where each child inherits its parent transform.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 Object3D.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js
+related: [color-management]
+tags: [core, math]
+---
+
+## Mental model
+
+Every visible mesh, light, and group in three.js is an `Object3D` node in a tree.
+
+## In code (r187)
+
+```ts
+import * as THREE from 'three';
+
+const parent = new THREE.Group();
+const child = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 1, 1),
+  new THREE.MeshBasicMaterial()
+);
+parent.add(child);
+parent.position.set(2, 0, 0);
+```
+
+## Pitfalls
+
+Forgetting to call `updateMatrixWorld()` when reading world coordinates before the first render.

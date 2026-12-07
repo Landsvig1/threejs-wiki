@@ -1,0 +1,97 @@
+---
+title: Blender headless scripting
+summary: Run Blender 5.2.3 without a GUI using deterministic CLI flags, idempotent bpy scripts, and proper CI exit codes.
+three: n/a
+blender: 5.2.3
+verified: 2026-12-06
+sources:
+  - title: Blender 5.2 Manual - Command Line Arguments
+    url: https://docs.blender.org/manual/en/5.2/advanced/command_line/arguments.html
+  - title: Blender 5.2 Python API - Application Data (bpy.data) and Operators (bpy.ops)
+    url: https://docs.blender.org/api/5.2/
+  - title: Blender 5.1 Python API Release Notes
+    url: https://developer.blender.org/docs/release_notes/5.1/python_api/
+  - title: Blender 5.0 Python API Release Notes
+    url: https://developer.blender.org/docs/release_notes/5.0/python_api/
+  - title: Blender 4.0 Python API Release Notes
+    url: https://developer.blender.org/docs/release_notes/4.0/python_api/
+related: [gltf-export-from-blender, agents-driving-blender, scene-graph-and-transforms]
+tags: [blender, pipeline, automation, ci]
+---
+
+## Mental model
+
+Treating Blender as a build tool rather than an interactive editor turns 3D asset prep into a repeatable step in your repository. Instead of clicking through menus and saving manual tweaks into `.blend` files, a Python script reads raw inputs, normalizes transforms, builds or cleans meshes, and exports assets for three.js.
+
+The standard headless invocation is:
+
+```bash
+blender -b --factory-startup --python-exit-code 1 -P script.py -- --size 2.0
+```
+
+Each flag serves a specific role in automation:
+
+- `-b` (`--background`): runs Blender without opening a GUI window or display context.
+- `--factory-startup`: ignores local user preferences, custom startup `.blend` files, and third-party add-ons. Every developer and CI runner starts from the same state.
+- `--python-exit-code 1`: forces Blender to return exit code `1` when the Python script raises an uncaught exception. Without this flag, Blender logs the traceback and still exits with `0`, silently passing broken CI steps.
+- `-P script.py` (`--python`): executes the target script after Blender initializes.
+- `--`: stops Blender's own CLI parser. Everything after `--` is forwarded to Python's `sys.argv`.
+
+To keep scripts idempotent across multiple files in a batch loop, reset Blender's data blocks at the start of each run with `bpy.ops.wm.read_factory_settings(use_empty=True)`. That clears default objects, cameras, and materials so leftovers from a previous iteration never leak into the next export.
+
+## In code (r187)
+
+This Blender 5.2.3 script parses CLI arguments after `--`, resets the scene, generates a mesh with `bmesh`, assigns a Principled BSDF material, and applies rotation and scale:
+
+```python
+import argparse
+import sys
+import bpy
+import bmesh
+
+argv = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+parser = argparse.ArgumentParser()
+parser.add_argument('--size', type=float, default=1.0)
+args = parser.parse_args(argv)
+size = args.size
+
+# Clear all datablocks for an idempotent, empty starting scene
+bpy.ops.wm.read_factory_settings(use_empty=True)
+
+bm = bmesh.new()
+bmesh.ops.create_cube(bm, size=size)
+mesh = bpy.data.meshes.new('CrateMesh')
+bm.to_mesh(mesh)
+bm.free()
+
+obj = bpy.data.objects.new('Crate', mesh)
+bpy.context.collection.objects.link(obj)
+
+# In Blender 5.0+, material.node_tree exists by default (use_nodes is deprecated)
+mat = bpy.data.materials.new(name='CrateMat')
+bsdf = mat.node_tree.nodes.get('Principled BSDF')
+bsdf.inputs['Base Color'].default_value = (0.6, 0.25, 0.1, 1.0)
+bsdf.inputs['Roughness'].default_value = 0.7
+bsdf.inputs['Metallic'].default_value = 0.0
+obj.data.materials.append(mat)
+
+# Select and apply rotation/scale so exported scale is (1, 1, 1)
+bpy.context.view_layer.objects.active = obj
+obj.select_set(True)
+bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+```
+
+In a batch pipeline, you can inspect `obj.data.polygons`, `obj.dimensions`, or `len(obj.data.vertices)` in Python and raise `RuntimeError` or call `sys.exit(1)` if an asset violates your triangle or scale budget.
+
+## Pitfalls
+
+- **Swallowed CI failures**: forgetting `--python-exit-code 1` causes `blender -b -P broken.py` to exit `0` even on `SyntaxError` or `RuntimeError`.
+- **Stale operator and socket names**: Blender 4.0+ removed `bpy.ops.import_scene.obj` (use `bpy.ops.wm.obj_import`), replaced dictionary context overrides with `bpy.context.temp_override(...)`, and renamed Principled BSDF sockets (`Specular` became `Specular IOR Level`, `Transmission` became `Transmission Weight`, `Clearcoat` became `Coat Weight`).
+- **Missing `--` separator**: passing `--out model.glb` before `--` makes Blender reject `--out` as an unknown CLI flag.
+- **Unapplied object scale**: scaling an object in Object Mode without `bpy.ops.object.transform_apply` leaves non-uniform scale in the exported glTF transform, which can skew normals or physics colliders in three.js.
+
+## Version notes
+
+- **Blender 5.0+**: `Material.use_nodes` is `True` by default and emits a `DeprecationWarning` scheduled for removal in Blender 6.0; `scene.cycles` and other RNA-defined structs no longer support dict-style `['key']` lookups; legacy `bpy.ops.wm.collada_export` was removed.
+- **Blender 5.1+**: bundled Python upgraded from 3.11 to 3.13, which affects any compiled binary wheels if you use the standalone `bpy` Python package.
+- **Blender 5.2.3 LTS**: current LTS release used as the baseline for all snippets on this page.

@@ -1,0 +1,7 @@
+{
+  "slug": "with-blender",
+  "title": "With Blender",
+  "summary": "three.js r187 fundamentals plus a scripted Blender 5.2.3 pipeline for modelling, baking and glTF export.",
+  "audience": "Developers who want baked lighting and richer assets, with Blender driven by scripts or agents.",
+  "courses": ["foundations", "blender-to-web", "polish-and-interaction"]
+}

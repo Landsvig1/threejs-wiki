@@ -1,0 +1,149 @@
+---
+title: Animation in code
+summary: AnimationClips from keyframe tracks, AnimationMixer with Timer, cross-fades, morph targets, and when a plain render loop is the better tool.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/animation/AnimationMixer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationMixer.js
+  - title: three.js r187 src/animation/AnimationAction.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js
+  - title: three.js r187 src/animation/AnimationClip.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationClip.js
+  - title: three.js r187 src/animation/KeyframeTrack.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js
+  - title: three.js r187 src/animation/PropertyBinding.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/PropertyBinding.js
+  - title: three.js r187 src/core/Timer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js
+  - title: three.js r187 src/core/Clock.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Clock.js
+  - title: three.js r187 src/Three.Core.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/Three.Core.js
+  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r187 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
+  - title: three.js r187 src/renderers/webgl/WebGLMorphtargets.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLMorphtargets.js
+related: [scene-graph-and-transforms, procedural-geometry, renderer-setup, disposal-and-memory]
+tags: [animation, code]
+---
+
+## Mental model
+
+The animation system has four layers, each simple on its own:
+
+- **`KeyframeTrack`**: one property over time. A flat `times` array (seconds) and a flat `values` array with `valueSize` numbers per key (3 for a position, 4 for a quaternion, 1 for a number). The track's name is a path: `<nodeName>.<property>`, for example `cube.position` or `.scale` (empty node name means the mixer root).
+- **`AnimationClip`**: a named set of tracks with a duration.
+- **`AnimationMixer`**: bound to a root `Object3D`. It resolves every track name to a real property by searching the root's subtree (`PropertyBinding`).
+- **`AnimationAction`**: a playable instance of one clip on one mixer, with its own time, weight, loop mode and fades. You get one with `mixer.clipAction(clip)`.
+
+The mixer does nothing until you call `mixer.update(deltaSeconds)` each frame. Per frame it evaluates all active actions, blends them by weight, and writes the results into the bound properties.
+
+Morph targets are a different mechanism: the geometry stores alternative vertex data, and `mesh.morphTargetInfluences[i]` blends them on the GPU. They enter the animation system only because a track can drive `morphTargetInfluences`.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100);
+camera.position.z = 6;
+
+const box = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshNormalMaterial());
+box.name = 'box';
+scene.add(box);
+
+// 1. Tracks built from flat arrays
+const times = [0, 1, 2];
+const move = new THREE.VectorKeyframeTrack('.position', times, [
+  -2, 0, 0,   0, 1, 0,   2, 0, 0,
+]);
+const q = (deg) => new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), THREE.MathUtils.degToRad(deg));
+const spin = new THREE.QuaternionKeyframeTrack('.quaternion', times, [
+  ...q(0).toArray(), ...q(180).toArray(), ...q(359).toArray(),
+]);
+const pulse = new THREE.NumberKeyframeTrack('.scale[x]', times, [1, 1.5, 1]);
+
+// 2. Clip (duration -1 = computed from the tracks)
+const clip = new THREE.AnimationClip('wobble', -1, [move, spin, pulse]);
+clip.optimize(); // drops redundant keys; only useful for baked, dense tracks
+
+// 3. Mixer and action
+const mixer = new THREE.AnimationMixer(box); // '.position' resolves on `box` itself
+const action = mixer.clipAction(clip);
+action.setLoop(THREE.LoopPingPong, Infinity);
+action.play();
+
+// 4. Cross-fade between two clips
+const idle = mixer.clipAction(idleClip);
+const run = mixer.clipAction(runClip);
+idle.play();
+function toRun() {
+  run.reset().play();          // reset() rewinds, re-enables and clears fades; weight is untouched
+  idle.crossFadeTo(run, 0.4, false); // false = no time warp
+}
+mixer.addEventListener('finished', (e) => console.log('done', e.action.getClip().name));
+
+// 5. Timer drives mixer.update
+const timer = new THREE.Timer();
+timer.connect(document);       // zero delta while the tab is hidden
+renderer.setAnimationLoop((timestamp) => {
+  timer.update(timestamp);
+  const dt = timer.getDelta();
+  mixer.update(dt);
+  blobMixer.update(dt);
+  renderer.render(scene, camera);
+});
+
+// 6. Morph targets: a box that bulges
+const geo = new THREE.BoxGeometry(1, 1, 1, 4, 4, 4);
+const base = geo.attributes.position;
+const bulge = new Float32Array(base.count * 3);
+for (let i = 0; i < base.count; i++) {
+  const v = new THREE.Vector3().fromBufferAttribute(base, i);
+  v.setLength(v.length() * 1.4);          // push outward
+  bulge.set(v.toArray(), i * 3);
+}
+const target = new THREE.Float32BufferAttribute(bulge, 3);
+target.name = 'bulge';
+geo.morphAttributes.position = [target];
+geo.morphTargetsRelative = false;         // targets are absolute positions
+
+const blob = new THREE.Mesh(geo, new THREE.MeshStandardMaterial());
+blob.name = 'blob';                       // created after morphAttributes were set
+blob.morphTargetInfluences[blob.morphTargetDictionary.bulge] = 0.5;
+
+const morphTrack = new THREE.NumberKeyframeTrack('blob.morphTargetInfluences[bulge]', [0, 1, 2], [0, 1, 0]);
+const breathe = new THREE.AnimationClip('breathe', -1, [morphTrack]);
+const blobMixer = new THREE.AnimationMixer(blob); // its own mixer must be updated too (see the loop above)
+blobMixer.clipAction(breathe).play();
+```
+
+Notes on the pieces:
+
+- `mixer.update` takes seconds. `timer.getDelta()` returns seconds and is constant between `timer.update()` calls, so you can read it in several places in one frame. `renderer.setAnimationLoop` passes a millisecond timestamp, which `timer.update` accepts.
+- `crossFadeTo(fadeInAction, duration, warp)` fades this action out and the other in. With `warp = true` both time scales are adjusted so clips of different length stay in step.
+- A track name's node part is matched against the root's own `name` first, then its descendants. For a hierarchy loaded from a file, the mixer root is usually the scene or model root, and track names carry the names of nested nodes.
+- The morph target name in `[...]` is looked up in `morphTargetDictionary`, which is built from each morph attribute's `name` (falling back to its index as a string). Using an index (`morphTargetInfluences[0]`) works too.
+
+## Pitfalls
+
+- **Nothing moves.** The mixer was never updated, or `action.play()` was never called, or the track name does not resolve. A wrong node name logs a warning "No target node found for track: ..."; a wrong property name logs "Trying to update property for track ... but it wasn't found." The track is skipped. Track paths reserve `[ ] . : /`, so node names containing them cannot be addressed. `GLTFLoader` sanitises names on load (spaces to `_`, reserved characters dropped), so build track names from `PropertyBinding.sanitizeNodeName(name)`.
+- **Flat arrays, wrong length.** `values.length` must equal `times.length * valueSize`. A quaternion track given three numbers per key interpolates garbage.
+- **Quaternion tracks need quaternion math.** Writing Euler angles into a `.quaternion` track, or interpolating `.rotation` with a plain `VectorKeyframeTrack`, spins through the wrong path. Build quaternions from axis and angle, as above.
+- **Morphs on a mesh created before `morphAttributes`.** `Mesh` builds `morphTargetInfluences` and `morphTargetDictionary` in its constructor. If you assign `geometry.morphAttributes` afterwards, call `mesh.updateMorphTargets()`.
+- **Absolute vs relative targets.** With `morphTargetsRelative = false` the renderer blends `(1 - sum of influences)` of the base plus each target, so influences should sum to at most 1. With `true`, targets are added as offsets. Mixing the two conventions gives shrunken or exploding shapes.
+- **Morph normals.** Add a `morphAttributes.normal` array if the shape changes enough that lighting should follow, otherwise shading stays frozen on the base mesh.
+- **Delta spikes.** Using `performance.now()` differences across a hidden tab makes actions jump. `timer.connect(document)` zeroes the delta while the page is hidden.
+- **Leaks.** A mixer caches bindings and actions. Call `mixer.stopAllAction()` and `mixer.uncacheRoot(root)` (or `uncacheClip`) when you remove an animated object.
+
+When not to use the mixer: a spinning fan, a bobbing pickup, a camera orbit, or anything driven by input or physics is a one-line update in the render loop (`obj.rotation.y += speed * delta`). The mixer pays off when you need authored timelines, blending between states, or clips loaded from glTF. Do not run both on the same property in the same frame: the mixer overwrites the loop's write, or the reverse, depending on call order.
+
+## Version notes
+
+- **r179**: `THREE.Timer` moved into the core `three` module (`src/core/Timer.js`, exported from `Three.Core.js`). In r178 it existed only as the addon `examples/jsm/misc/Timer.js`; on r187 import it from `three`, not from addons.
+- **r183**: `THREE.Clock` is marked deprecated in favour of `Timer` (`@deprecated since r183` in `src/core/Clock.js`), and logs a warning. `Timer.getDelta()` does not advance state, so call `timer.update()` once per frame and read the delta as often as you like.

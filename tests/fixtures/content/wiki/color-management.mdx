@@ -1,0 +1,28 @@
+---
+title: Color management
+summary: Textures and colors must declare their color space so lighting math runs in linear space.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 constants.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+related: [scene-graph-and-transforms]
+tags: [rendering]
+---
+
+## Mental model
+
+Color textures are authored in sRGB, while lighting calculations require linear values.
+
+## In code (r187)
+
+```ts
+import * as THREE from 'three';
+
+const texture = new THREE.TextureLoader().load('/albedo.png');
+texture.colorSpace = THREE.SRGBColorSpace;
+```
+
+## Pitfalls
+
+Leaving color textures in `NoColorSpace` washes out midtones.

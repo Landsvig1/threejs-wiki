@@ -1,0 +1,187 @@
+---
+title: Real-time lighting without baking
+summary: Environment lighting, light probes, screen-space AO, shadow-only planes and in-browser lightmap accumulation, with the cost of each technique.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 examples/jsm/environments/RoomEnvironment.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/environments/RoomEnvironment.js
+  - title: three.js r187 examples/jsm/lights/LightProbeGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lights/LightProbeGenerator.js
+  - title: three.js r187 src/lights/LightProbe.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/LightProbe.js
+  - title: three.js r187 examples/jsm/postprocessing/GTAOPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/GTAOPass.js
+  - title: three.js r187 examples/jsm/postprocessing/SAOPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SAOPass.js
+  - title: three.js r187 src/materials/ShadowMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShadowMaterial.js
+  - title: three.js r187 examples/jsm/misc/ProgressiveLightMap.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/misc/ProgressiveLightMap.js
+  - title: three.js r187 examples/jsm/misc/ProgressiveLightMapGPU.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/misc/ProgressiveLightMapGPU.js
+  - title: three.js r187 src/extras/PMREMGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js
+  - title: three.js r187 src/renderers/webgl/WebGLShadowMap.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js
+  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
+related: [materials-pbr, lights-and-shadows, tone-mapping, uvs-in-code, post-processing, baked-lighting-pipeline]
+tags: [lighting, ao, shadows]
+---
+
+## Mental model
+
+A real-time renderer only computes direct light per pixel. Everything that looks like "global illumination" is a cheaper stand-in, and each stand-in covers one effect:
+
+- **Soft ambient light from all directions**: an environment map (image-based lighting) or, for very low frequency light, a `LightProbe` or `HemisphereLight`.
+- **Darkening in creases and corners**: ambient occlusion (AO). Screen-space AO estimates it from the depth buffer each frame.
+- **Grounding under an object**: a contact shadow, which is a shadow map drawn onto an otherwise invisible plane.
+- **Accurate, static indirect light and shadows**: baked lightmaps. You can bake outside the browser (see [baked lighting pipeline](/wiki/baked-lighting-pipeline)) or accumulate them at load time inside three.js.
+
+Pick the cheapest technique that fixes the specific thing that looks wrong. Do not stack all of them by default.
+
+## In code (r187)
+
+### Environment lighting
+
+`RoomEnvironment` is a small procedural scene of boxes and emissive panels that you convert once with `PMREMGenerator`. It needs no asset file.
+
+```js
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+const room = new RoomEnvironment();
+const envTarget = pmrem.fromScene(room, 0.04); // keep this to dispose later
+scene.environment = envTarget.texture;
+scene.environmentIntensity = 0.6;
+room.dispose();
+pmrem.dispose();
+```
+
+For an HDR file, load it with `HDRLoader`, set `mapping = THREE.EquirectangularReflectionMapping` and assign it to `scene.environment`, as in [PBR materials](/wiki/materials-pbr).
+
+### Light probes
+
+A `LightProbe` stores 9 spherical harmonics coefficients (`sh`). It is diffuse-only, orientation-dependent and almost free to evaluate. `LightProbeGenerator` fills it from a cube map:
+
+```js
+import { LightProbeGenerator } from 'three/addons/lights/LightProbeGenerator.js';
+
+const cubeRT = new THREE.WebGLCubeRenderTarget(32, { type: THREE.HalfFloatType });
+new THREE.CubeCamera(0.1, 100, cubeRT).update(renderer, scene);
+const probe = await LightProbeGenerator.fromCubeRenderTarget(renderer, cubeRT); // async
+probe.intensity = 0.5;
+scene.add(probe);
+cubeRT.dispose();
+```
+
+`fromCubeTexture(cubeTexture)` is the synchronous variant for a `CubeTexture` made of 8-bit images (it draws the faces to a canvas). `fromCubeRenderTarget` requires an RGBA target, which is the default format.
+
+### Hemisphere and directional setup
+
+```js
+scene.add(new THREE.HemisphereLight(0xbfd8ff, 0x403020, 0.6)); // sky, ground, intensity
+const sun = new THREE.DirectionalLight(0xffffff, 2);
+sun.position.set(2, 4, 1);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+Object.assign(sun.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 0.5, far: 10 });
+scene.add(sun);
+```
+
+Tighten `shadow.camera` around what actually casts shadows. A shadow map spread over a whole scene is blurry; a tight one is sharp and cheap.
+
+### Contact shadow plane
+
+`ShadowMaterial` is transparent except where it receives a shadow. Its `opacity` sets shadow strength.
+
+```js
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(10, 10).rotateX(-Math.PI / 2),
+  new THREE.ShadowMaterial({ opacity: 0.35 })
+);
+shadowPlane.receiveShadow = true;
+scene.add(shadowPlane);
+```
+
+For a static product shot, set `renderer.shadowMap.autoUpdate = false` and `renderer.shadowMap.needsUpdate = true` once (both exist on `WebGLShadowMap`), so the shadow pass stops running every frame.
+
+### Screen-space AO
+
+`GTAOPass` (ground-truth AO) is the better default; `SAOPass` is older. Both are `EffectComposer` passes. See [post-processing](/wiki/post-processing) for the composer chain.
+
+```js
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const gtao = new GTAOPass(scene, camera, innerWidth, innerHeight);
+gtao.updateGtaoMaterial({ radius: 0.5, distanceExponent: 1, thickness: 1, scale: 1, samples: 16 });
+gtao.blendIntensity = 1;
+composer.addPass(gtao);
+composer.addPass(new OutputPass()); // tone mapping and color space, once, last
+```
+
+Set `gtao.output = GTAOPass.OUTPUT.AO` or `.Denoise` to inspect the raw buffer while tuning. Radius is in world units unless `screenSpaceRadius` is enabled, so match it to your scene scale.
+
+### Cost per technique
+
+| Technique | One-time cost | Per-frame cost | Affects |
+| --- | --- | --- | --- |
+| Environment map | PMREM generation | Extra texture reads in lit fragments | Ambient and specular |
+| `LightProbe` | SH generation | Negligible | Diffuse only |
+| Hemisphere light | None | Negligible | Cheap ambient gradient |
+| Directional shadow | None | One extra depth render of casters | Shadows |
+| `ShadowMaterial` plane | None | The shadow pass plus one transparent quad | Grounding |
+| `GTAOPass` | None | Extra normal render of the scene, AO pass, denoise pass, blend | Creases |
+| `SAOPass` | None | Extra normal render, AO pass, two blur passes | Creases |
+| Progressive lightmap | N frames of accumulation | One lightMap texture read | Static direct and indirect light |
+
+Both AO passes re-render the scene's meshes for normals, so they roughly double geometry work. Measure with `renderer.info` read after a single `render()` call, because it resets on every call (a composer calls `render()` several times).
+
+## Baking inside three.js at load time
+
+`ProgressiveLightMap` accumulates lighting into a texture over many frames. The result is an ordinary `lightMap`, so afterwards you can stop rendering the expensive part.
+
+```js
+import { ProgressiveLightMap } from 'three/addons/misc/ProgressiveLightMap.js';
+
+const plmap = new ProgressiveLightMap(renderer, 1024); // (renderer, res = 1024)
+plmap.addObjectsToLightMap([floor, statue, bakeLight]);
+// later, once per frame until converged:
+bakeLight.position.set(rand(), 3 + rand(), rand()); // jitter the light
+plmap.update(camera, 100); // update(camera, blendWindow = 100, blurEdges = true)
+// when converged: just stop calling plmap.update().
+// Do not call plmap.dispose() while the lightMap is on screen: it disposes the
+// render target the materials sample, and the bake turns black.
+// Dispose it together with the lit objects.
+```
+
+What the source does, which decides how you use it:
+
+- It writes `object.material.lightMap`, sets `castShadow`, `receiveShadow` and `dithering`, and overwrites `uv1`. The new `uv1` is a copy of each object's `uv`, packed into one shared atlas with `potpack`. So the objects need an existing non-overlapping `uv` in the 0-1 range, plus normals. See [UVs in code](/wiki/uvs-in-code); a mesh with tiled or overlapping `uv` bakes wrongly.
+- Lights in the array are `attach`ed into an internal scene, so they leave your scene. Add a separate light to your visible scene if you still need one.
+- Each `update` call renders once. Samples are averaged with `1 / blendWindow`, so a jittered light converges to soft shadows and, with many light positions, an approximation of AO.
+- It uses a float render target (half float on Android and iOS user agents) and the lightmap texture uses `channel = 1`, which is how the material reads `uv1`.
+- `showDebugLightmap(true)` draws the atlas on a plane, to check packing.
+
+`ProgressiveLightMapGPU` has the same job for `WebGPURenderer`. Differences in the r187 source: it imports from `three/webgpu` and `three/tsl`, builds the accumulation with node materials instead of `onBeforeCompile`, names the constructor argument and property `resolution` (not `res`), keeps its internals underscore-prefixed, and has no first-update `renderer.compile` call. The public methods are the same: `addObjectsToLightMap`, `update`, `showDebugLightmap`, `dispose`.
+
+**When it pays off**: static scenes, one-time loads where a few seconds of accumulation is acceptable, and slow GPUs that cannot afford screen-space AO every frame. **When it does not**: moving casters, big scenes (one atlas, so texel density drops), meshes without clean UVs, or when a Blender bake is available. The accumulation loop is itself frame-bound, so run it before the first reveal.
+
+## Pitfalls
+
+- **SAO too dark or noisy**: `params.saoIntensity` defaults to 0.18 in the r187 source; tune it in small steps together with `saoKernelRadius`.
+- **Double tone mapping with composers**: put `OutputPass` last and do not rely on `material.toneMapped` afterwards, as in [tone mapping](/wiki/tone-mapping).
+- **Environment leak**: keep the `WebGLCubeRenderTarget` returned by `pmrem.fromScene` (as `envTarget`) so you can dispose it. Disposing `.texture` alone leaves the framebuffers.
+- **Baked result turns black after cleanup**: `ProgressiveLightMap.dispose()` frees the render target that is assigned as `material.lightMap`. Keep the instance alive as long as the lightmap is used (or copy the texture out first).
+- **Lightmap looks flat**: with `lightMap`, light arrives as indirect diffuse. Realtime lights in the main scene add on top; remove them if you want the baked result alone.
+
+## Version notes
+
+- `LightProbeGenerator.fromCubeRenderTarget` is async and takes `(renderer, cubeRenderTarget)` in r187, so await it.

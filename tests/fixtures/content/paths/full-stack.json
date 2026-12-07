@@ -1,0 +1,7 @@
+{
+  "slug": "full-stack",
+  "title": "Full path",
+  "summary": "Fixture path sharing the foundations course.",
+  "audience": "Someone who wants lighting after the basics.",
+  "courses": ["foundations", "lighting"]
+}

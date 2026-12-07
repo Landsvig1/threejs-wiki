@@ -1,0 +1,86 @@
+---
+title: Agents driving Blender
+summary: Choose between headless CLI scripts and MCP servers, build an automated glTF plus PNG verify loop, and avoid untrusted blend files and MCP CVEs.
+three: n/a
+blender: 5.2.3
+verified: 2026-12-06
+sources:
+  - title: Blender 5.2 Manual - Command Line Arguments
+    url: https://docs.blender.org/manual/en/5.2/advanced/command_line/arguments.html
+  - title: Blender Lab MCP Server
+    url: https://projects.blender.org/lab/blender_mcp
+  - title: NVD - CVE-2026-10662 (ahujasid blender-mcp)
+    url: https://nvd.nist.gov/vuln/detail/CVE-2026-10662
+  - title: CVE.org - CVE-2026-66004 (blender-mcp)
+    url: https://www.cve.org/CVERecord?id=CVE-2026-66004
+related: [blender-headless-scripting, gltf-export-from-blender, baked-lighting-pipeline]
+tags: [blender, agents, mcp, validation, security]
+---
+
+## Mental model
+
+Coding agents can drive Blender in two ways:
+
+1. **Headless CLI scripts** (`blender -b --factory-startup --python-exit-code 1 -P script.py`): best for repeatable asset pipelines (cleanup, scale normalization, UV packing, Cycles baking, glTF export). Scripts live in git, diff cleanly, and run identically in CI.
+2. **MCP servers** (such as the official **Blender Lab MCP** for Blender 5.1+ or the community `mcp-for-blender`, formerly `blender-mcp`): best for interactive scene inspection and look-dev in a live GUI session. MCP mutations are stateful and harder to reproduce in CI, and long bakes can time out over the local socket.
+
+Agents are reliable at deterministic mechanical tasks: normalizing pivots and scale, batch-converting folders, setting export flags, decimating background props, and running `smart_project` UVs. They perform poorly at freeform spatial modeling, organic quad retopology, and semantic UV seam placement without visual checks.
+
+Because an agent cannot see 3D output directly, pair every headless run with a verify loop:
+
+1. Run the headless Blender script to emit the `.glb` and a preview PNG render.
+2. Validate the `.glb` against the glTF 2.0 spec (`npx @gltf-transform/cli validate out/asset.glb` or Khronos `gltf-validator`) and check triangle and texture budgets (`inspect`).
+3. Inspect the rendered preview PNG visually (or a Playwright screenshot in three.js r187) to catch flipped normals, missing textures, or grounding errors.
+
+## In code (r187)
+
+A headless verify step in Blender 5.2.3 renders a fast Cycles preview PNG right after exporting the `.glb`:
+
+```python
+import bpy
+
+# Export asset
+bpy.ops.export_scene.gltf(
+    filepath='out/asset.glb',
+    export_format='GLB',
+    export_apply=True,
+    export_yup=True,
+)
+
+# Render a fast headless preview PNG for visual inspection
+scene = bpy.context.scene
+if scene.camera is None:
+    cam_data = bpy.data.cameras.new('PreviewCam')
+    cam = bpy.data.objects.new('PreviewCam', cam_data)
+    cam.location = (4.0, -4.0, 3.0)
+    scene.collection.objects.link(cam)
+    scene.camera = cam  # Empty scenes from read_factory_settings(use_empty=True) also need a light or world
+
+scene.render.engine = 'CYCLES'
+scene.cycles.device = 'CPU'
+scene.cycles.samples = 16
+scene.render.resolution_x = 512
+scene.render.resolution_y = 512
+scene.render.filepath = 'out/preview.png'
+bpy.ops.render.render(write_still=True)
+```
+
+Then validate the exported file from the shell before loading it in three.js:
+
+```bash
+blender -b --factory-startup --python-exit-code 1 -P scripts/export_and_preview.py
+npx @gltf-transform/cli validate out/asset.glb
+npx @gltf-transform/cli inspect out/asset.glb
+```
+
+## Pitfalls
+
+- **Arbitrary Python execution and MCP CVEs**: both Blender Lab MCP and community `blender-mcp` execute generated `bpy` code with full desktop user privileges. In 2026, vulnerabilities such as **CVE-2026-10662** (SSRF via `zip_file_url`) and **CVE-2026-66004** (path traversal in `download_polyhaven_asset`) hit the community `ahujasid/blender-mcp` server, not Blender Lab MCP. Keep MCP servers disabled when not actively doing look-dev, pin patched versions, and require confirmation for code execution tools.
+- **Untrusted `.blend` files**: `.blend` files can embed Python auto-run scripts (`Register` text blocks or driver expressions). Never open untrusted `.blend` files in an agent workflow; convert or inspect raw geometry via glTF/OBJ instead, and always pass `--factory-startup` so user add-ons and auto-run preferences stay off.
+- **Stale Blender API calls from training data**: agents frequently emit pre-4.0 or pre-5.0 idioms that crash in Blender 5.2.3, such as `bpy.ops.import_scene.obj` (removed in 4.0; use `bpy.ops.wm.obj_import`), `export_colors` on `export_scene.gltf` (use `export_vertex_color`), or `'BLENDER_EEVEE_NEXT'` (removed in 5.0; use `'BLENDER_EEVEE'` or `'CYCLES'`).
+- **Missing GPU access in sandboxes**: headless Cycles GPU rendering (`METAL` on macOS) can fail inside restricted agent sandboxes; fall back to `CPU` for small preview renders or run only the `blender -b` step with GPU access enabled.
+
+## Version notes
+
+- **Blender 5.1+**: required for the official **Blender Lab MCP** server (`projects.blender.org/lab/blender_mcp`).
+- **Blender 5.2.3 LTS**: baseline for all CLI flags and `bpy` snippets on this page.

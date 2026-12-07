@@ -1,0 +1,30 @@
+{
+  "slug": "foundations",
+  "title": "Foundations",
+  "summary": "Core concepts for getting started with three.js.",
+  "level": "beginner",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "scene-graph",
+      "title": "Scene graph and transforms",
+      "page": "scene-graph-and-transforms",
+      "goal": "Understand how parent and child transforms compose in a scene graph.",
+      "exercise": "Create a parent Group, add two Mesh children, and rotate the parent.",
+      "check": [
+        "Does moving a parent move its children?",
+        "Which class do Mesh, Light, and Group inherit from?"
+      ]
+    },
+    {
+      "id": "color-management",
+      "title": "Color management",
+      "page": "color-management",
+      "goal": "Configure sRGB color space on color textures.",
+      "exercise": "Load an albedo texture and set its colorSpace to THREE.SRGBColorSpace.",
+      "check": [
+        "Why should lighting math run in linear space?"
+      ]
+    }
+  ]
+}

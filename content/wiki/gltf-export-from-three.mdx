@@ -1,0 +1,119 @@
+---
+title: Exporting glTF from three.js
+summary: Using GLTFExporter to turn a scene built in code into a .gltf or .glb, what survives the export, and how to save and re-load the result.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 examples/jsm/exporters/GLTFExporter.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/exporters/GLTFExporter.js
+  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r187 src/materials/ShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js
+  - title: three.js r187 src/textures/CanvasTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/CanvasTexture.js
+related: [using-existing-assets, procedural-geometry, procedural-textures, animation-in-code, disposal-and-memory, lod-and-simplification]
+tags: [gltf, export, assets]
+---
+
+## Mental model
+
+A scene built in code is a recipe that runs every page load. `GLTFExporter` bakes the result of that recipe into a glTF file, so the next consumer (another page, a viewer, Blender, `gltf-transform`) loads data instead of running your generator. It closes the loop of a code-only pipeline: build, export, load as an asset.
+
+The exporter walks the scene graph and maps three.js concepts to the glTF 2.0 model: `Object3D` to nodes, `Mesh`/`Line`/`Points` to meshes, `MeshStandardMaterial` to `pbrMetallicRoughness`, `AnimationClip` to animations, cameras and lights to their glTF counterparts. Anything with no glTF equivalent is dropped or approximated, and the exporter only warns in the console. Treat the console as part of the export result.
+
+What it can express is a fixed list: glTF has no custom shaders. So the rule is simple: **data and standard PBR export, programs do not.**
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const exporter = new GLTFExporter();
+
+// Promise form. Resolves with an ArrayBuffer when binary: true,
+// otherwise with a plain JS object (the glTF JSON), not a string.
+const glb = await exporter.parseAsync(scene, {
+  binary: true,          // default false
+  onlyVisible: true,     // default true: skips objects with visible = false
+  animations: clips,     // default []: AnimationClip[] to include
+  maxTextureSize: 2048,  // default Infinity: downscales larger images
+});
+
+// Callback form, same options: parse(input, onDone, onError, options)
+exporter.parse(scene, (result) => {}, (err) => console.error(err), { binary: true });
+```
+
+`input` is a `Scene`, an array of scenes, or an `Object3D` (it is wrapped in a temporary scene). Passing `animations` forces `trs: true`, so nodes are written as translation/rotation/scale instead of a matrix, because glTF animation can only target TRS.
+
+### Saving in the browser
+
+```js
+function save(data, name) {
+  const isBinary = data instanceof ArrayBuffer;
+  const blob = new Blob(
+    [isBinary ? data : JSON.stringify(data)],
+    { type: isBinary ? 'application/octet-stream' : 'application/json' }
+  );
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+save(glb, 'level.glb');
+```
+
+With `binary: false` the geometry buffer is embedded as a base64 data URI inside the JSON, so the result is a single self-contained `.gltf`. `.glb` is smaller (no base64 overhead) and is the better default.
+
+### Saving in Node
+
+The exporter uses `Blob`, `FileReader` and a canvas (`document.createElement('canvas')`, or `OffscreenCanvas` when there is no `document`). Node has `Blob` but no `FileReader`, and no canvas. Two consequences:
+
+- Geometry-only scenes need a `FileReader` polyfill on `globalThis` (the exporter calls `readAsArrayBuffer` and `readAsDataURL`, then waits on `onloadend`).
+- Scenes with textures also need a canvas implementation, because every image is redrawn to a canvas and re-encoded.
+
+If your export has to run headless, running it in a headless browser page is less fragile than assembling these shims.
+
+### Re-loading the result
+
+```js
+const loader = new GLTFLoader();
+const gltf = await loader.parseAsync(glb, '');   // ArrayBuffer (glb) or object/string (gltf)
+scene.add(gltf.scene);
+const mixer = new THREE.AnimationMixer(gltf.scene);
+gltf.animations.forEach((c) => mixer.clipAction(c).play());
+```
+
+`parse` accepts a string, an `ArrayBuffer` (GLB magic is detected), or an already parsed object. The second argument is the base path for relative resources and can be empty for self-contained files.
+
+## What is and is not exported
+
+| Input | Result |
+| --- | --- |
+| `MeshStandardMaterial` | Exported as PBR. Includes `MeshPhysicalMaterial` features through `KHR_materials_*` extensions (clearcoat, transmission, sheen, ior, iridescence, volume, specular). |
+| `MeshBasicMaterial` | Exported with `KHR_materials_unlit`. |
+| Other built-in materials (Lambert, Phong, Toon) | Exported with a console warning, best-effort PBR values. |
+| `ShaderMaterial` / `RawShaderMaterial` | Not exported. Warns `THREE.ShaderMaterial not supported.` and the mesh gets no material. |
+| `onBeforeCompile` patches | Lost. The exporter reads material properties, never shader source, so a `MeshStandardMaterial` patched with extra GLSL exports as a plain one. |
+| `CanvasTexture`, `ImageBitmap`, `OffscreenCanvas` | Exported. Images are drawn to a canvas and encoded (PNG by default), so the pixels at export time are what ship. Update the canvas and set `needsUpdate` before exporting. |
+| `DataTexture` | Exported only as `RGBAFormat` with 8-bit values: `image.data` is copied into a `Uint8ClampedArray` and encoded as PNG. Float or half-float data is clamped (floats in 0..1 become 0 or 1); other formats log "Only RGBAFormat is supported." Convert to `Uint8` RGBA before exporting. |
+| `InstancedMesh` | Exported with `EXT_mesh_gpu_instancing`; the loader supports it. |
+| `SkinnedMesh`, morph targets, cameras, punctual lights | Exported. |
+| `LOD` | Exported as a plain group, the distance rules are lost. With the default `onlyVisible: true` only the levels visible at export time are written (see [lod-and-simplification](/wiki/lod-and-simplification)). |
+| `userData` | Written to node `extras` as JSON. |
+
+## Pitfalls
+
+- **Invisible objects vanish.** `onlyVisible` defaults to `true`. Pass `false` if you hide helper or collision meshes with `visible = false` and still want them in the file.
+- **Procedural look in a shader is gone.** If the look lives in a `ShaderMaterial`, bake it first: render to a render target, read pixels into a `DataTexture` or canvas, and assign it as `map` on a standard material.
+- **Huge files.** Images are re-encoded (PNG by default); cap them with `maxTextureSize`.
+- **Helpers in the scene.** `GridHelper`, `AxesHelper` and `Box3Helper` are `Line` objects and export as geometry. Export a dedicated sub-group, not the live `scene`.
+- **Color spaces.** glTF stores base color and emissive images as sRGB and every other map as linear, regardless of `texture.colorSpace` (the exporter copies pixels as they are). Make sure a color map's pixels really are sRGB-encoded (a canvas drawn with CSS colors is) and that data maps hold linear values. The loader re-tags the slots on import.
+
+## Version notes
+
+The options and methods above are all present in r187 (`parse`, `parseAsync`, `binary`, `trs`, `onlyVisible`, `maxTextureSize`, `animations`, `includeCustomExtensions`). Always import from `three/addons/exporters/GLTFExporter.js`.

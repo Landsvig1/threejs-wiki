@@ -1,0 +1,75 @@
+---
+title: Scene graph and transforms
+summary: How Object3D hierarchies, local and world matrices, coordinate conventions, and bounding-box grounding work in three.js.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/core/Object3D.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js
+  - title: three.js r187 src/math/Box3.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Box3.js
+  - title: three.js r187 src/math/Euler.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Euler.js
+  - title: three.js r187 src/math/Quaternion.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Quaternion.js
+  - title: three.js r187 src/objects/Group.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Group.js
+  - title: three.js docs - Object3D
+    url: https://threejs.org/docs/pages/Object3D.html
+  - title: three.js manual - Scene Graph
+    url: https://threejs.org/manual/pages/scenegraph.html
+related: [renderer-setup, gltf-export-from-blender]
+tags: [core, transforms]
+---
+
+## Mental model
+
+Every renderable node in three.js (meshes, lights, cameras, groups, and the `Scene` itself) inherits from `Object3D`. Nodes form a tree: each child's `position`, `rotation` (or `quaternion`), and `scale` are expressed in its parent's local coordinate space, not in world space. Moving or rotating a parent carries every descendant along with it.
+
+three.js uses a right-handed Y-up coordinate system by default (`Object3D.DEFAULT_UP` is `(0, 1, 0)`): `+X` points right, `+Y` points up, and `+Z` points out of the screen toward the viewer. Units are arbitrary, though PBR lighting, shadows, and WebXR treat 1 unit as 1 meter. Treating 1 unit = 1 meter consistently avoids scale mismatches when importing glTF assets or adding physics.
+
+Each `Object3D` stores two 4x4 matrices:
+
+- `matrix`: the local transform computed from `position`, `quaternion`, and `scale`.
+- `matrixWorld`: the combined transform from the scene root down to this node (`parent.matrixWorld * this.matrix`).
+
+During `renderer.render(scene, camera)`, the renderer traverses the tree and updates `matrix` and `matrixWorld` for nodes where `matrixAutoUpdate` and `matrixWorldAutoUpdate` are `true` (the defaults). Reading `object.matrixWorld` directly or calling `Box3.setFromObject(object)` before the first render, or immediately after changing a parent's transform in the same frame, uses stale ancestor matrices unless you call `object.updateWorldMatrix(true, false)` (or `scene.updateMatrixWorld(true)`) first. Helper getters such as `getWorldPosition()`, `getWorldQuaternion()`, and `getWorldScale()` call `updateWorldMatrix(true, false)` automatically.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const scene = new THREE.Scene();
+
+// Group nodes to move or rotate them as a single unit
+const rig = new THREE.Group();
+rig.position.set(2, 0, 0);
+rig.rotation.y = Math.PI / 4;
+scene.add(rig);
+
+const box = new THREE.Mesh(
+  new THREE.BoxGeometry(1, 2, 1),
+  new THREE.MeshStandardMaterial({ color: 0x4a90d9 })
+);
+rig.add(box);
+
+// Ground the rig (in world space, assuming scene is unscaled/unrotated) so its bottom sits at y = 0
+rig.updateWorldMatrix(true, true);
+const bounds = new THREE.Box3().setFromObject(rig);
+rig.position.y -= bounds.min.y;
+
+// getWorldPosition() updates ancestor world matrices automatically
+const worldPos = new THREE.Vector3();
+box.getWorldPosition(worldPos);
+```
+
+For FPS-style camera rigs or turrets where yaw should stay level regardless of pitch, change the Euler rotation order from the default `'XYZ'` to `'YXZ'` with `object.rotation.reorder('YXZ')`, or drive orientation directly with `quaternion` and `lookAt()`.
+
+## Pitfalls
+
+- **Reading stale world coordinates**: Reading `object.matrixWorld` or calling `Box3.setFromObject(obj)` right after moving a parent uses the parent's previous-frame `matrixWorld`. Call `obj.updateWorldMatrix(true, true)` or `scene.updateMatrixWorld(true)` beforehand (note that `obj.updateMatrixWorld(true)` only updates `obj` and its children, not its ancestors).
+- **Mutating `position` vs `matrix` directly**: With `matrixAutoUpdate = true`, any manual edits to `object.matrix` are overwritten on the next update. If you drive transforms via matrices, set `object.matrixAutoUpdate = false` and update `matrix` (plus `matrixWorldNeedsUpdate = true`).
+- **Disabling `matrixAutoUpdate` on moving objects**: Setting `matrixAutoUpdate = false` on static props saves CPU time in large scenes, but forgetting to call `updateMatrix()` after a rare move makes the object appear frozen.
+- **Non-uniform scale on parents**: Scaling a parent non-uniformly (for example `(2, 1, 1)`) shears rotated children and skews surface normals. Keep non-uniform scale on leaf meshes rather than container `Group` nodes.
+- **Gimbal lock with Euler angles**: Rotating near +/-90 degrees on the middle axis collapses two rotation axes together. Use `quaternion` methods (`setFromAxisAngle`, `slerp`) for arbitrary 3D orientations.

@@ -1,0 +1,88 @@
+---
+title: glTF export from Blender
+summary: Export GLB assets from Blender 5.2.3 with modifiers applied, Y-up conversion, Draco or meshopt compression, and load them in three.js r187.
+three: r187
+blender: 5.2.3
+verified: 2026-12-06
+sources:
+  - title: Khronos glTF 2.0 Specification
+    url: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
+  - title: Blender 5.2 Manual - glTF 2.0 Importer/Exporter
+    url: https://docs.blender.org/manual/en/5.2/addons/import_export/scene_gltf2.html
+  - title: three.js r187 GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r187 DRACOLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/DRACOLoader.js
+  - title: three.js r187 meshopt_decoder.module.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/meshopt_decoder.module.js
+related: [blender-headless-scripting, baked-lighting-pipeline, scene-graph-and-transforms, disposal-and-memory]
+tags: [blender, gltf, glb, compression]
+---
+
+## Mental model
+
+glTF 2.0 is the standard delivery format between Blender and three.js. Export binary `.glb` (`export_format='GLB'`) for production so geometry, textures, and materials ship in a single binary request, and reserve separate `.gltf` + `.bin` + texture files (`export_format='GLTF_SEPARATE'`) for debugging or shared-texture workflows.
+
+Two coordinate systems meet at the exporter boundary:
+
+- **Units**: Blender's default unit is 1 meter, which matches three.js and the glTF 2.0 specification (1 unit = 1 meter).
+- **Axes**: Blender is Z-up right-handed; glTF and three.js are Y-up right-handed. Keeping `export_yup=True` (the default) converts axes cleanly on export so objects stand upright in three.js.
+
+Blender object, mesh, and material names carry into the glTF hierarchy and become `Object3D.name` and `Material.name` in `gltf.scene`, which lets you query parts with `gltf.scene.getObjectByName('Door')`.
+
+## In code (r187)
+
+Exporting a GLB from Blender 5.2.3 with modifiers applied and Draco compression enabled:
+
+```python
+import bpy
+
+bpy.ops.export_scene.gltf(
+    filepath='out/crate.glb',
+    export_format='GLB',
+    use_selection=True,
+    export_apply=True,
+    export_yup=True,
+    export_materials='EXPORT',
+    export_vertex_color='MATERIAL',
+    export_draco_mesh_compression_enable=True,
+    export_draco_mesh_compression_level=6,
+)
+```
+
+For meshopt compression instead of Draco, Blender 5.2.3 also ships native MeshOptimizer support via `export_meshopt_compression_enable=True` and `export_meshopt_extension='EXT_meshopt_compression'` (or `'KHR_meshopt_compression'`). Use `export_materials='NONE'` when you plan to assign your own material or baked lightmap in three.js.
+
+Loading the exported `.glb` in three.js r187 with both decoders configured:
+
+```js
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const dracoLoader = new DRACOLoader();
+// Copy node_modules/three/examples/jsm/libs/draco/gltf/ to public/draco/
+dracoLoader.setDecoderPath('/draco/');
+
+const gltfLoader = new GLTFLoader();
+gltfLoader.setDRACOLoader(dracoLoader);
+gltfLoader.setMeshoptDecoder(MeshoptDecoder);
+
+const gltf = await gltfLoader.loadAsync('/models/crate.glb');
+scene.add(gltf.scene);
+dracoLoader.dispose(); // Free Web Worker pool once all Draco models have loaded
+```
+
+## Pitfalls
+
+- **Empty GLB with `use_selection=True`**: objects created via `bpy.data.objects.new()` and linked to a collection are unselected by default. Calling `export_scene.gltf(use_selection=True)` with nothing selected exits `0` and silently writes an empty `.glb`. Select target objects explicitly with `obj.select_set(True)` or omit `use_selection=True` to export the whole scene.
+- **Missing decoder setup at runtime**: loading a Draco-compressed or meshopt-compressed `.glb` without `setDRACOLoader(...)` or `setMeshoptDecoder(MeshoptDecoder)` throws an error in `GLTFLoader` before the mesh parses.
+- **Unapplied modifiers**: `export_apply` defaults to `False`. If you forget `export_apply=True`, Subdivision, Mirror, Array, or Bevel modifiers are omitted from the exported `.glb`.
+- **Legacy `export_colors` flag**: Blender 4.2 removed `export_colors=True/False` on `export_scene.gltf`. Passing it raises a `TypeError`; use `export_vertex_color` (`'MATERIAL'`, `'ACTIVE'`, `'NAME'`, or `'NONE'`).
+- **Unsupported Blender shader nodes**: `Principled BSDF` maps to glTF PBR, but procedural nodes such as `ShaderNodeTexNoise`, `ColorRamp`, or `MixShader` are dropped on export unless baked into image textures first.
+- **Blender `.001` naming drift**: duplicating objects in Blender appends `.001`, `.002` to names, which breaks `getObjectByName` lookups if you do not normalize names before export.
+
+## Version notes
+
+- **Blender 4.2+**: `export_colors` replaced by `export_vertex_color` on `bpy.ops.export_scene.gltf`.
+- **Blender 5.2.3 LTS**: includes native `libbf_intern_draco_bridge` and `libbf_intern_meshopt_bridge` (`export_meshopt_compression_enable`, `export_meshopt_extension`), and `export_image_format` supports `'AUTO'`, `'JPEG'`, `'WEBP'`, and `'NONE'`.
+- **three.js r187**: `GLTFLoader` supports both `EXT_meshopt_compression` and `KHR_meshopt_compression` via `setMeshoptDecoder(MeshoptDecoder)` and Draco via `setDRACOLoader(dracoLoader)`.

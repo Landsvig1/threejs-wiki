@@ -1,0 +1,143 @@
+---
+title: Using existing assets
+summary: Finding CC0 and permissive assets, loading glTF with Draco, KTX2 and Meshopt, fixing imports in code, and optimizing with glTF Transform.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r187 examples/jsm/loaders/DRACOLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/DRACOLoader.js
+  - title: three.js r187 examples/jsm/loaders/KTX2Loader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/KTX2Loader.js
+  - title: three.js r187 examples/jsm/libs/meshopt_decoder.module.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/meshopt_decoder.module.js
+  - title: three.js r187 examples/jsm/libs/basis/README.md
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/basis/README.md
+  - title: three.js r187 examples/jsm/libs/draco/README.md
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/draco/README.md
+  - title: three.js r187 src/math/Box3.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Box3.js
+  - title: glTF Transform CLI documentation
+    url: https://gltf-transform.dev/cli
+  - title: Poly Haven license
+    url: https://polyhaven.com/license
+  - title: ambientCG license
+    url: https://docs.ambientcg.com/license/
+  - title: Kenney assets (licence in each pack's License.txt)
+    url: https://kenney.nl/assets
+  - title: Khronos glTF-Sample-Assets
+    url: https://github.com/KhronosGroup/glTF-Sample-Assets
+related: [gltf-export-from-three, gltf-export-from-blender, color-management, disposal-and-memory, lod-and-simplification, draw-calls-and-instancing]
+tags: [assets, gltf, licensing, optimization]
+---
+
+## Mental model
+
+An existing asset is a bundle of three things: geometry, materials and a legal status. All three need checking before the asset goes into a scene.
+
+- **Legal**: "free to download" is not "free to use". The licence decides whether you can ship it commercially, whether you must credit the author and whether you may modify it.
+- **Technical**: a model made for another engine has its own scale, pivot, texture conventions and polygon budget. Assume nothing until you have measured it.
+- **Delivery**: glTF is the format to ask for. Geometry can be compressed with Draco or Meshopt, textures with KTX2 (Basis Universal), and each of those needs a decoder on the client.
+
+## In code (r187)
+
+### Where assets come from, and what the licences mean
+
+Name only sources whose licence you can read on the page, and keep the licence link with the asset in your repo.
+
+| Source | What it offers | Licence |
+| --- | --- | --- |
+| [Poly Haven](https://polyhaven.com/license) | HDRIs, PBR textures, models | CC0, stated on its licence page |
+| [ambientCG](https://docs.ambientcg.com/license/) | PBR materials, HDRIs, models | CC0 1.0, stated on its licence page |
+| [Kenney](https://kenney.nl/assets) | Low-poly themed 3D kits | CC0, stated in the `License.txt` inside each downloaded pack (check it per pack, and add that file to `CREDITS.md`) |
+| [Khronos glTF-Sample-Assets](https://github.com/KhronosGroup/glTF-Sample-Assets) | Test models for glTF features | Per model, often CC BY 4.0, see each model's `README.md` |
+| [Sketchfab](https://sketchfab.com/licenses) | Large community library | Per model, CC variants, some require attribution |
+
+[CC0](https://creativecommons.org/publicdomain/zero/1.0/) means no conditions. CC BY means you must credit the author. NC variants forbid commercial use, ND variants forbid derivatives, which can include the compression and edits below. Check the licence on the individual asset, not the site, for any source marked "per model". Store a `CREDITS.md` with title, author, URL and licence for every third-party file.
+
+### Loading glTF with all decoders
+
+`GLTFLoader` supports `KHR_draco_mesh_compression`, `KHR_texture_basisu` and `EXT_meshopt_compression`, but each needs a decoder you attach. They are only fetched when a file actually uses the extension.
+
+```js
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+
+const draco = new DRACOLoader().setDecoderPath('/vendor/draco/gltf/');
+const ktx2 = new KTX2Loader()
+  .setTranscoderPath('/vendor/basis/')
+  .detectSupport(renderer); // picks the GPU texture format this device supports
+
+const loader = new GLTFLoader()
+  .setDRACOLoader(draco)
+  .setKTX2Loader(ktx2)
+  .setMeshoptDecoder(MeshoptDecoder);
+
+const gltf = await loader.loadAsync('/models/chair.glb');
+scene.add(gltf.scene);
+```
+
+The decoder files ship inside the package: Draco in `three/examples/jsm/libs/draco/` (with a `gltf/` variant matching the glTF extension; either works with `DRACOLoader`) and the Basis transcoder (`basis_transcoder.js` and `.wasm`) in `three/examples/jsm/libs/basis/`. With a bundler, copy those folders into your public directory and point the paths at them. The Meshopt decoder is a plain module import, so it needs no path.
+
+Create one `KTX2Loader` and reuse it. A second active instance logs a warning in r187 because each one loads a transcoder and allocates workers. When you are done, call `ktx2.dispose()` and `draco.dispose()`.
+
+### Inspecting and fixing an asset
+
+Measure before you trust. Scale and pivot are the usual surprises; wrap the model rather than editing it, so the original stays reloadable.
+
+```js
+const root = gltf.scene;
+root.updateWorldMatrix(true, true); // Box3.setFromObject does not update ancestors
+const box = new THREE.Box3().setFromObject(root);
+const size = box.getSize(new THREE.Vector3());
+const center = box.getCenter(new THREE.Vector3());
+
+const pivot = new THREE.Group();
+pivot.add(root);
+root.position.sub(center);              // model centered inside the wrapper
+pivot.scale.setScalar(1 / size.y);      // normalize to 1 unit tall
+scene.add(pivot);
+
+root.traverse((o) => {
+  if (!o.isMesh) return;
+  console.log(o.name, o.material.type, o.geometry.attributes.position.count);
+});
+```
+
+To put the pivot at the model's base instead, subtract `(center.x, box.min.y, center.z)`. Position the wrapper, never `root`, from then on.
+
+Color spaces: `GLTFLoader` already tags base color and emissive textures as `SRGBColorSpace` and leaves data textures (normal, roughness, metalness, AO) as `NoColorSpace`. You only fix this yourself for textures you load separately (for example with `TextureLoader` for an extra CC0 PBR set): color maps get `colorSpace = THREE.SRGBColorSpace`, data maps stay at the default. See [color management](/wiki/color-management).
+
+### Optimizing with glTF Transform
+
+[glTF Transform](https://gltf-transform.dev/cli) is a CLI (`npm install --global @gltf-transform/cli`). Commands below are from its documentation as checked on 2026-12-06 (CLI 4.5.0).
+
+```bash
+gltf-transform inspect chair.glb                 # report: vertices, textures, draw calls
+gltf-transform validate chair.glb                # check against the glTF spec
+gltf-transform center chair.glb chair.glb --pivot below   # center | above | below
+gltf-transform optimize chair.glb chair-opt.glb --compress meshopt --texture-compress webp
+gltf-transform optimize chair.glb chair-ktx.glb --compress draco --texture-compress ktx2
+```
+
+`--compress` accepts `draco`, `meshopt`, `quantize` or `false`; `--texture-compress` accepts `ktx2`, `webp`, `avif`, `auto` or `false`. Individual commands also exist: `draco`, `meshopt`, `dedup`, `prune`, `etc1s`, `uastc`, `resize`, `simplify`. KTX2 output (`optimize --texture-compress ktx2`, and the `etc1s` and `uastc` commands) requires the KTX-Software `ktx` binary on the PATH. `optimize` encodes normal, occlusion and metallic-roughness textures as UASTC and the rest as ETC1S. Run `gltf-transform optimize --help` for the full option list, since defaults change between releases.
+
+## Pitfalls
+
+- **Textures missing after KTX2**: the transcoder path is wrong (the network tab shows a 404 for `basis_transcoder.js`), or `detectSupport(renderer)` was not called first (the load rejects with "Missing initialization with .detectSupport( renderer )").
+- **Draco error about the decoder**: `setDecoderPath` needs a folder URL with a trailing slash that contains `draco_decoder.js`, `draco_decoder.wasm` and `draco_wasm_wrapper.js`.
+- **Washed-out or too-dark color**: a color map left at `NoColorSpace`, or a data map wrongly set to sRGB.
+- **Flipped textures**: `GLTFLoader` sets `flipY = false` on its textures. Textures from `TextureLoader` use `flipY = true`, so do not copy a glTF texture's settings onto them or vice versa.
+- **`optimize` changed the hierarchy**: it flattens and joins meshes by default (`--flatten`, `--join` are documented as default `true`). Nodes you animate or look up by name can disappear. Pass `--flatten false` when you need the scene graph intact.
+- **Memory**: loaded geometries, materials and textures are yours to free. See [disposal and memory](/wiki/disposal-and-memory).
+- **Heavy geometry**: one 2M-triangle model is not a draw-call problem, it is a geometry problem. See [LOD and simplification](/wiki/lod-and-simplification).
+
+## Version notes
+
+- Draco, Meshopt and KTX2 support in `GLTFLoader` is listed in the r187 loader header, along with `EXT_texture_webp` and `EXT_texture_avif`.
+- The Draco, Basis and Meshopt decoders in `examples/jsm/libs` are versioned with three.js; keep your copied `/vendor` folders in step when you upgrade.
+- glTF Transform option defaults can change between its releases. Re-check `--help` for the version you run.

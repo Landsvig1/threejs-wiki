@@ -1,0 +1,7 @@
+{
+  "slug": "code-only",
+  "title": "Code only",
+  "summary": "Everything in three.js r187: geometry, textures, lighting, shaders and export, no Blender needed.",
+  "audience": "Web developers who want to build 3D scenes and games entirely in code.",
+  "courses": ["foundations", "built-in-code", "polish-and-interaction"]
+}

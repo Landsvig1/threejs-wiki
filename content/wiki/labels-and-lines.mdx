@@ -1,0 +1,150 @@
+---
+title: Labels and thick lines
+summary: HTML labels with CSS2DRenderer, sprite labels from a CanvasTexture, and Line2/LineMaterial for lines wider than 1 px (LineBasicMaterial linewidth is ignored).
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 examples/jsm/renderers/CSS2DRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/renderers/CSS2DRenderer.js
+  - title: three.js r187 examples/jsm/renderers/CSS3DRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/renderers/CSS3DRenderer.js
+  - title: three.js r187 src/materials/SpriteMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/SpriteMaterial.js
+  - title: three.js r187 src/materials/LineBasicMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/LineBasicMaterial.js
+  - title: three.js r187 examples/jsm/lines/LineMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineMaterial.js
+  - title: three.js r187 examples/jsm/lines/LineSegments2.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineSegments2.js
+  - title: three.js r187 examples/jsm/lines/LineGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineGeometry.js
+related: [scene-graph-and-transforms, renderer-setup, raycasting-and-picking, disposal-and-memory, procedural-textures]
+tags: [ui, labels, lines]
+---
+
+## Mental model
+
+Two separate problems that share one page because they both look like "just draw a thing":
+
+**Text.** WebGL has no text primitive. Either you put real HTML on top of the canvas and let the browser lay it out (crisp, selectable, styleable, cheap for tens of items), or you rasterize text into a texture and draw it in the scene (depth-tested, lives inside the 3D image, expensive for hundreds because every label is a texture).
+
+**Lines.** WebGL line primitives are always one device pixel wide. `LineBasicMaterial.linewidth` exists on the class, but in r187 its doc says it can only be used with `SVGRenderer`, and WebGL and WebGPU ignore it. Thick lines are drawn as screen-facing quads by a different material.
+
+## In code (r187)
+
+### HTML labels with CSS2DRenderer
+
+`CSS2DRenderer` does not draw on the canvas. It owns a `div` (`domElement`) that you stack on top of the WebGL canvas. Each frame it projects every `CSS2DObject`'s world position to screen space and moves that object's element with a CSS `transform`.
+
+```js
+import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+
+const labelRenderer = new CSS2DRenderer();
+labelRenderer.setSize(innerWidth, innerHeight);
+Object.assign(labelRenderer.domElement.style, {
+  position: 'absolute',
+  top: '0',
+  left: '0',
+  pointerEvents: 'none',   // let clicks fall through to the WebGL canvas
+});
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(labelRenderer.domElement);
+
+const el = document.createElement('div');
+el.className = 'hp';
+el.innerHTML = '<div class="bar"><i style="width:70%"></i></div>';
+el.style.pointerEvents = 'auto';          // opt this element back in, if it has buttons
+
+const label = new CSS2DObject(el);
+label.position.set(0, 2.2, 0);            // local to the parent
+label.center.set(0.5, 1);                 // anchor: x, y in 0..1 of the element box
+enemy.add(label);                          // follows the enemy
+
+function frame() {
+  renderer.render(scene, camera);
+  labelRenderer.render(scene, camera);     // same scene, same camera
+}
+addEventListener('resize', () => {
+  renderer.setSize(innerWidth, innerHeight);
+  labelRenderer.setSize(innerWidth, innerHeight);
+});
+```
+
+Facts worth knowing, all from `CSS2DRenderer.js`:
+
+- `CSS2DObject` forces `position: absolute` and `user-select: none` on its element. `new CSS2DRenderer({ element })` accepts your own overlay container.
+- `center` (default `(0.5, 0.5)`) is the pivot as a fraction of the element; `rotation2D` rotates it around that pivot. Set `center.y = 1` to sit a label above its anchor.
+- An element is shown only when the projected depth is within clip range and the object's layers match the camera's. There is **no occlusion test**: a label behind a wall is still drawn. If that matters, hide it yourself (raycast from the camera, or compare distances) or use sprites.
+- With `sortObjects = true` (default) `z-index` follows `renderOrder`, then camera distance.
+- Setting `visible = false` on the object or an ancestor hides the element (`display: none`). Removing the object from the scene removes the element from the DOM through a `removed` listener.
+
+For health bars use one `CSS2DObject` per entity and write the bar width only when the value changes.
+
+### CSS3DRenderer in one paragraph
+
+`CSS3DRenderer` and `CSS3DObject` place elements inside a `preserve-3d` CSS camera container, so an `iframe` or form can be positioned, rotated and scaled by the scene graph and stay interactive (each element sets `pointer-events: auto`, the container `none`). It does not depth-test against WebGL geometry. Use it for screens-in-scenes, not for labels, where `CSS2DObject` is simpler and keeps text undistorted.
+
+### Sprite labels with a CanvasTexture
+
+When the label must be occluded by geometry, sit in the 3D image, or be captured in a screenshot or post-processing, draw text into a canvas and use it as a sprite map.
+
+```js
+function makeLabel(text, px = 64) {
+  const c = document.createElement('canvas');
+  const ctx = c.getContext('2d');
+  ctx.font = `${px}px system-ui, sans-serif`;
+  c.width = Math.ceil(ctx.measureText(text).width) + 16;
+  c.height = px + 16;
+  ctx.font = `${px}px system-ui, sans-serif`;   // resizing a canvas resets its state
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fff';
+  ctx.fillText(text, 8, c.height / 2);
+
+  const map = new THREE.CanvasTexture(c);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map }));
+  sprite.scale.set(0.4 * c.width / c.height, 0.4, 1);   // world units
+  return sprite;
+}
+```
+
+`SpriteMaterial.sizeAttenuation` defaults to `true` (the sprite shrinks with distance; the property is documented for perspective cameras). `Sprite.center` defaults to `(0.5, 0.5)`. `CanvasTexture` sets `needsUpdate` itself on construction; set `texture.needsUpdate = true` after you redraw the canvas. Dispose both `map` and the material when removing the label.
+
+### Thick lines with Line2
+
+```js
+import { Line2 } from 'three/addons/lines/Line2.js';
+import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
+
+const geometry = new LineGeometry();
+geometry.setPositions([0, 0, 0,  1, 1, 0,  2, 0, 0,  3, 1, 0]);  // flat xyz array
+// or: geometry.setFromPoints([new THREE.Vector3(0,0,0), ...]);
+geometry.setColors([1,0,0,  1,1,0,  0,1,0,  0,0,1]);              // optional
+
+const material = new LineMaterial({
+  color: 0xffffff,
+  linewidth: 4,          // CSS pixels while worldUnits is false (default)
+  vertexColors: true,    // only if you called setColors
+  dashed: false,
+});
+
+const line = new Line2(geometry, material);
+line.computeLineDistances();      // needed only for dashed lines
+scene.add(line);
+```
+
+`linewidth` is in CSS pixels by default (`worldUnits: false`), or in world units with `worldUnits: true`. Each segment is expanded to a quad in the vertex shader using a `resolution` uniform, the viewport size. You normally do not set it: `LineSegments2.onBeforeRender` writes `renderer.getViewport()` into `material.resolution` before each draw of a visible line, so a manual value would be overwritten. `LineSegments2` (and `LineSegmentsGeometry`) take pairs of points instead of a strip; `fromEdgesGeometry` and `fromWireframeGeometry` convert existing geometry.
+
+## Pitfalls
+
+- **Overlay swallows input.** A `CSS2DRenderer` div on top of the canvas steals pointer events, so `OrbitControls` and your raycaster see nothing. Set `pointer-events: none` on its `domElement` and re-enable it per interactive element. Put controls on the top-most element or on the canvas explicitly.
+- **Labels through walls.** CSS2D has no depth test. Hide by line of sight (see [raycasting-and-picking](/wiki/raycasting-and-picking)) or distance.
+- **Resize in two places.** Skip `labelRenderer.setSize` and labels drift off their targets.
+- **`linewidth` on `LineBasicMaterial` or `LineDashedMaterial`.** No error, no effect on WebGL. Lines look 1 px at any value.
+- **Line2 and picking.** `LineSegments2.raycast` needs `raycaster.camera` set while `worldUnits` is false (otherwise it logs an error), and reads its tolerance from `raycaster.params.Line2.threshold`, not `params.Line`.
+- **One texture per sprite label.** Every label is its own texture; for many labels prefer CSS2D or a shared atlas.
+
+## Version notes
+
+All APIs above were read from the r187 source. The r187 `LineBasicMaterial.linewidth` doc states that WebGL and WebGPU ignore the property and render lines one pixel wide. `LineSegments2.onBeforeRender` already updated `resolution` from the viewport in r177 through r186 (present in each of those files), so the automatic update is not new.

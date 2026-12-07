@@ -1,0 +1,80 @@
+---
+title: Color management
+summary: How sRGB textures, linear working color space, ColorManagement, and renderer outputColorSpace work together in three.js.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/math/ColorManagement.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/ColorManagement.js
+  - title: three.js r187 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+  - title: three.js r187 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r187 examples/jsm/postprocessing/OutputPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js
+  - title: three.js docs - ColorManagement
+    url: https://threejs.org/docs/pages/ColorManagement.html
+related: [tone-mapping, materials-pbr, gltf-export-from-blender]
+tags: [rendering, color]
+---
+
+## Mental model
+
+Displays and image files (PNG, JPEG, WebP) store colors with **sRGB** gamma encoding: dark values get more bits because human vision is more sensitive to dark differences. Lighting math, however, must run in **linear** space (`LinearSRGBColorSpace`), where doubling a light value doubles physical energy. Adding or multiplying sRGB-encoded values directly produces muddy midtones and clipped highlights.
+
+three.js separates color handling into three stages:
+
+1. **Input**: Color values you pass in code (CSS strings, hex numbers like `0xff8800`) and textures marked `THREE.SRGBColorSpace` are converted to the linear working color space (`ColorManagement.workingColorSpace`, which defaults to `LinearSRGBColorSpace`).
+2. **Working space**: All shader lighting, blending, and tone mapping run in linear space.
+3. **Output**: When rendering to the screen (`_currentRenderTarget === null`), `WebGLRenderer` converts linear results to `renderer.outputColorSpace` (default `THREE.SRGBColorSpace`). When rendering to an offscreen `WebGLRenderTarget`, it stays in `ColorManagement.workingColorSpace` so intermediate passes stay linear.
+
+The key distinction for textures is **color data vs non-color data**:
+
+- **Color textures** (`map`, `emissiveMap`, `sheenColorMap`, `specularColorMap`, environment maps in LDR) represent perceived colors and must use `THREE.SRGBColorSpace`.
+- **Data textures** (`normalMap`, `roughnessMap`, `metalnessMap`, `aoMap`, `bumpMap`, `displacementMap`, `alphaMap`) store numeric vectors or scalars and must stay `THREE.NoColorSpace` (the `Texture` default) so the GPU does not apply gamma decoding to them.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+// Default in r187 is already THREE.SRGBColorSpace; set explicitly only if needed
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const loader = new THREE.TextureLoader();
+
+// Albedo / base color texture: mark as sRGB
+const colorMap = loader.load('/textures/brick_albedo.jpg');
+colorMap.colorSpace = THREE.SRGBColorSpace;
+
+// Data textures: leave at default THREE.NoColorSpace
+const normalMap = loader.load('/textures/brick_normal.png');
+const roughnessMap = loader.load('/textures/brick_roughness.png');
+
+const material = new THREE.MeshStandardMaterial({
+  map: colorMap,
+  normalMap,
+  roughnessMap,
+});
+```
+
+`GLTFLoader` sets `SRGBColorSpace` automatically on glTF color textures and leaves data textures at `NoColorSpace`, so imported `.glb` / `.gltf` assets do not need manual `colorSpace` overrides.
+
+If you use `EffectComposer` for post-processing, `WebGLRenderer` renders into a render target instead of the screen, so its automatic sRGB conversion does not run until the final pass. Add `OutputPass` from `'three/addons/postprocessing/OutputPass.js'` at the end of your composer chain. With the renderer-managed route (r182+, `outputBufferType: THREE.HalfFloatType` plus `renderer.setEffects(passes)`) the renderer converts to `outputColorSpace` itself and warns if `OutputPass` is added; see [post-processing](/wiki/post-processing).
+
+## Pitfalls
+
+- **Washed-out or overly bright albedo**: Forgetting `texture.colorSpace = THREE.SRGBColorSpace` on a color `map` leaves it in `NoColorSpace`, so sRGB values are treated as linear (much brighter than intended).
+- **Wrong roughness or bent normals**: Accidentally setting `SRGBColorSpace` on a `normalMap`, `roughnessMap`, or `metalnessMap` applies an sRGB-to-linear curve to numeric data, skewing surface angles and making roughness values darker.
+- **Double conversion in post-processing**: Manually encoding linear-to-sRGB in a custom shader pass while also using `OutputPass` (or `renderer.outputColorSpace = THREE.SRGBColorSpace` on screen) applies the gamma lift twice, making the image washed out and overly bright.
+- **Expecting `ColorManagement.enabled = false` to match modern defaults**: `ColorManagement.enabled` defaults to `true`. Disabling it breaks automatic hex/CSS sRGB-to-linear conversion.
+
+## Version notes
+
+- **r152**: `renderer.outputEncoding` was replaced by `renderer.outputColorSpace` (default `SRGBColorSpace`), `texture.encoding` was replaced by `texture.colorSpace` (default `NoColorSpace`), and `ColorManagement.enabled = true` became the default.
+- **r177 / r187**: `ColorManagement.fromWorkingColorSpace()` and `ColorManagement.toWorkingColorSpace()` were deprecated in favor of `workingToColorSpace()` and `colorSpaceToWorking()` in r177 and removed in r187.

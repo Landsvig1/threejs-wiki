@@ -1,0 +1,69 @@
+{
+  "slug": "polish-and-interaction",
+  "title": "Polish and interaction",
+  "summary": "Picking, post-processing, particles, large-scene shadows, labels and thick lines on three.js r187, whether your assets came from code or Blender.",
+  "level": "intermediate",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "picking",
+      "title": "Raycasting and picking",
+      "page": "raycasting-and-picking",
+      "goal": "Pick objects and instances under the pointer without wasting frame time.",
+      "exercise": "Highlight the instance under the cursor in an InstancedMesh of 1,000 boxes, and only raycast when the pointer moves.",
+      "check": [
+        "How do you turn pointer coordinates into a ray?",
+        "Which field tells you which instance was hit?",
+        "When is raycasting every frame wasteful?"
+      ]
+    },
+    {
+      "id": "post",
+      "title": "Post-processing",
+      "page": "post-processing",
+      "goal": "Build an EffectComposer chain that ends with OutputPass and handles HDR and resize.",
+      "exercise": "Add bloom and anti-aliasing to the turret scene, end the chain with OutputPass, and measure the frame time of each pass.",
+      "check": [
+        "Why must OutputPass come last?",
+        "Why use HalfFloatType render targets for bloom?",
+        "What happens to per-material toneMapped once OutputPass runs?"
+      ]
+    },
+    {
+      "id": "particles",
+      "title": "Particles",
+      "page": "particles",
+      "goal": "Draw thousands of particles with Points and avoid the usual blending and sorting artifacts.",
+      "exercise": "Make a smoke and spark effect with Points: additive sparks, alpha-tested smoke, positions updated each frame.",
+      "check": [
+        "When do you use alphaTest instead of transparent?",
+        "Why turn off depthWrite for additive particles?",
+        "When should the simulation move into a shader?"
+      ]
+    },
+    {
+      "id": "csm",
+      "title": "Cascaded shadow maps",
+      "page": "cascaded-shadow-maps",
+      "goal": "Get sharp shadows across a large scene with cascades.",
+      "exercise": "Replace the single shadow camera in a large map with CSM, show the cascades with CSMHelper and compare sharpness and cost.",
+      "check": [
+        "Why does one shadow camera fail on a large scene?",
+        "Which per-frame call does CSM need?",
+        "What does each extra cascade cost?"
+      ]
+    },
+    {
+      "id": "labels",
+      "title": "Labels and lines",
+      "page": "labels-and-lines",
+      "goal": "Show HTML labels and health bars over 3D objects and draw lines thicker than one pixel.",
+      "exercise": "Add a name label and a health bar to each unit with CSS2DRenderer, and draw a 4 px path line with Line2.",
+      "check": [
+        "Why does LineBasicMaterial linewidth not work on most platforms?",
+        "Which uniform must Line2's material know about after a resize?",
+        "When is a Sprite label better than a CSS2D label?"
+      ]
+    }
+  ]
+}

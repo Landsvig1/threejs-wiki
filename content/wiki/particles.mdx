@@ -1,0 +1,102 @@
+---
+title: Particles
+summary: Rendering thousands of particles with Points, per-particle colors, updating positions, alternatives with InstancedMesh, and blending pitfalls.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/objects/Points.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Points.js
+  - title: three.js r187 src/materials/PointsMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/PointsMaterial.js
+  - title: three.js r187 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
+  - title: three.js r187 src/renderers/shaders/ShaderLib/points.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/points.glsl.js
+  - title: three.js r187 src/core/BufferAttribute.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+related: [draw-calls-and-instancing, custom-shaders, raycasting-and-picking, animation-in-code]
+tags: [particles, points]
+---
+
+## Mental model
+
+A `Points` object is one draw call that renders each vertex as a screen-aligned square. There is no per-particle object: a particle is just an index into the geometry's attributes. That is why it scales to hundreds of thousands of points, and also why it is limited: every point shares one material, one texture, and (with `PointsMaterial`) one size.
+
+Particles are cheap on the CPU only while you do not touch them. Rewriting a big position buffer each frame costs a JavaScript loop plus a GPU upload. Past a certain count, move the motion into a vertex shader and drive it with a time uniform.
+
+Transparency is where particles usually go wrong. The renderer sorts whole objects back to front, not points inside one `Points` object, so overlapping soft sprites have no per-particle depth order.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const N = 20000;
+const positions = new Float32Array(N * 3);
+const colors = new Float32Array(N * 3);
+const c = new THREE.Color();
+for (let i = 0; i < N; i++) {
+  positions.set([Math.random() * 10 - 5, Math.random() * 10 - 5, Math.random() * 10 - 5], i * 3);
+  c.setHSL(Math.random(), 0.7, 0.6).toArray(colors, i * 3);
+}
+
+const geometry = new THREE.BufferGeometry();
+const posAttr = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
+geometry.setAttribute('position', posAttr);
+geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+const material = new THREE.PointsMaterial({
+  size: 0.15,
+  sizeAttenuation: true,   // default; false gives constant pixel size
+  vertexColors: true,
+  map: spriteTexture,      // soft disc, colorSpace = SRGBColorSpace
+  alphaTest: 0.5,          // hard cut-out, no sorting problems
+});
+const points = new THREE.Points(geometry, material);
+scene.add(points);
+```
+
+**`size` and `sizeAttenuation`.** `size` is in pixels when `sizeAttenuation` is `false`. With it `true` (the default) the vertex shader scales the size by distance from the camera, so size behaves like a world-scale value on a perspective camera.
+
+**Per-particle color.** Add a `color` attribute and set `vertexColors: true`; the result is multiplied with `material.color` and `map`.
+
+**Updating each frame.**
+
+```js
+function tick(t) {
+  for (let i = 0; i < N; i++) positions[i * 3 + 1] += Math.sin(t + i) * 0.001;
+  posAttr.needsUpdate = true;
+  geometry.computeBoundingSphere(); // only if the cloud leaves its old bounds
+}
+```
+
+`setUsage(DynamicDrawUsage)` is a hint for buffers that change often. Without `needsUpdate = true` nothing is re-uploaded.
+
+**Cut-out versus blended sprites.**
+
+- `alphaTest` discards fragments below a threshold. It writes depth, needs no sorting, and gives hard edges. Best default for dense clouds.
+- `transparent: true` blends soft edges. Set `depthWrite: false` as well, otherwise the transparent corners of a near sprite write depth and erase particles behind it.
+
+**Additive glow.** `blending: THREE.AdditiveBlending` with `transparent: true` and `depthWrite: false` is order independent, because addition commutes, so it is the right choice for fire, sparks and dust. Brightness accumulates, so lower `opacity` or color values and expect overlapping regions to clip to white.
+
+**`InstancedMesh` as the alternative.** When each particle needs its own scale, rotation, or a real 3D shape, use `InstancedMesh` with a quad or low-poly geometry (see draw-calls-and-instancing). It costs more per particle and the per-frame `setMatrixAt` loop is heavier, but you gain full transforms, lighting, and per-instance color.
+
+## Pitfalls
+
+- **Particles vanish when the camera moves.** Frustum culling uses the cached `boundingSphere`. If particles move outside it, either recompute it or set `points.frustumCulled = false`.
+- **Square halos.** A soft texture with `transparent: true` but default `depthWrite: true` shows dark rectangles where sprites overlap. Use `depthWrite: false` or `alphaTest`.
+- **Wrong sort between two clouds.** Whole objects sort by the centre of their geometry's bounding sphere (in view depth), never per point. If two transparent `Points` interleave, split them into smaller clouds or set `renderOrder`. Keep the bounding sphere current if you move points, since it drives culling and sorting.
+- **Washed-out or dark texture.** Color maps must have `colorSpace = THREE.SRGBColorSpace` (see color-management).
+- **Size limits.** Hardware caps `gl_PointSize`; large near sprites may be clamped by the driver. Use instanced quads when particles must get big.
+- **One size for all.** `PointsMaterial` has no per-point size. Add a custom attribute and a `ShaderMaterial`, or use instances.
+- **Tiny picks.** See raycasting-and-picking for `params.Points.threshold`.
+
+## Moving the simulation to a shader
+
+Signs you should: the CPU loop shows up in the profiler, the motion is a closed-form function of time (orbits, drift, waves), or you want more than around 100k points. Keep a static start-position attribute, add a few random-seed attributes, and compute the displaced position in the vertex shader from a `uTime` uniform. Stateful simulation (collisions, accumulating velocity) needs GPU ping-pong buffers, which is a larger step covered by custom-shaders.
+
+## Version notes
+
+Everything above is checked against r187 source. `sizeAttenuation` and `size` live on `PointsMaterial`; the points vertex shader applies attenuation only for perspective cameras.

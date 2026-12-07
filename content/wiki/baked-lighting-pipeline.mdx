@@ -1,0 +1,113 @@
+---
+title: Baked lighting pipeline
+summary: Bake Cycles lightmaps and AO onto a second UV set in Blender 5.2.3, then load them in three.js r187 with the right color space, UV channel and tone mapping.
+three: r187
+blender: 5.2.3
+verified: 2026-12-06
+sources:
+  - title: Blender 5.2 Manual - Cycles Render Baking
+    url: https://docs.blender.org/manual/en/5.2/render/cycles/baking.html
+  - title: three.js r187 Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
+  - title: three.js r187 MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js
+  - title: three.js r187 WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r187 EXRLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/EXRLoader.js
+related: [gltf-export-from-blender, color-management, tone-mapping, materials-pbr, lights-and-shadows]
+tags: [blender, cycles, baking, lightmap, lighting]
+---
+
+## Mental model
+
+Real-time shadows and global illumination are expensive on mobile and integrated GPUs. Baking moves that work offline into Blender Cycles: you precompute indirect lighting, soft shadows, or ambient occlusion (AO) into a texture, then sample that texture in three.js at a fraction of the frame cost.
+
+Two workflows cover most scenes:
+
+1. **Full combined bake (`MeshBasicMaterial`)**: Cycles bakes albedo, direct light, indirect bounce, and shadows into one texture (`type='COMBINED'`). In three.js, you replace PBR materials with `MeshBasicMaterial` so the scene renders unlit at minimal shader cost.
+2. **Lightmap or AO split (`MeshStandardMaterial`)**: Cycles bakes only lighting (`DIFFUSE` indirect or `AO`) onto a dedicated non-overlapping UV set (`UVMap_Bake`), while the base color and roughness maps stay on `UV0` (`uv`) so dynamic lights and specular reflections still work.
+
+For split bakes, you need a second UV channel (`uv1` in three.js, exported from Blender's second `uv_layers` entry) because tiled wall or floor UVs overlap and cannot store unique per-location lighting.
+
+## In code (r187)
+
+This Blender 5.2.3 snippet creates a second UV layer, packs non-overlapping islands, sets up Cycles, and bakes a `COMBINED` atlas:
+
+```python
+import bpy
+
+obj = bpy.context.active_object
+uv2 = obj.data.uv_layers.new(name='UVMap_Bake')
+obj.data.uv_layers.active = uv2
+
+bpy.ops.object.mode_set(mode='EDIT')
+bpy.ops.mesh.select_all(action='SELECT')
+bpy.ops.uv.smart_project(angle_limit=1.1519, island_margin=0.02)
+bpy.ops.uv.pack_islands(margin=0.02)
+bpy.ops.object.mode_set(mode='OBJECT')
+
+scene = bpy.context.scene
+scene.render.engine = 'CYCLES'
+scene.cycles.samples = 64
+
+# Use float_buffer=True so HDR values above 1.0 are not clamped before export
+img = bpy.data.images.new(
+    'BakedAtlas', width=2048, height=2048, alpha=False, float_buffer=True
+)
+for slot in obj.material_slots:
+    if slot.material is None:
+        continue
+    nodes = slot.material.node_tree.nodes
+    tex = nodes.new('ShaderNodeTexImage')
+    tex.image = img
+    nodes.active = tex  # Must be active, selected, and unconnected
+
+obj.select_set(True)
+bpy.ops.object.bake(type='COMBINED', margin=16, margin_type='EXTEND', use_clear=True)
+# save_render() applies scene.view_settings (AgX); img.save() writes raw linear data (for .exr)
+scene.render.image_settings.file_format = 'PNG'
+img.save_render('out/baked_atlas.png', scene=scene)
+```
+
+In three.js r187, set `flipY = false` to match glTF UV orientation, assign the right `colorSpace`, and set `texture.channel = 1` when reading the second UV set (`uv1`):
+
+```js
+import * as THREE from 'three';
+
+const texLoader = new THREE.TextureLoader();
+
+// Option A: full combined bake on MeshBasicMaterial
+const combinedMap = await texLoader.loadAsync('/textures/baked_atlas.png');
+combinedMap.flipY = false;
+combinedMap.colorSpace = THREE.SRGBColorSpace;
+combinedMap.channel = 1; // reads geometry.attributes.uv1
+const bakedMat = new THREE.MeshBasicMaterial({
+  map: combinedMap,
+  toneMapped: false, // prevent double tone mapping if baked with a view transform
+});
+
+// Option B: AO map (non-color scalar data) on MeshStandardMaterial
+const aoMap = await texLoader.loadAsync('/textures/ao.png');
+aoMap.flipY = false;
+aoMap.colorSpace = THREE.NoColorSpace;
+aoMap.channel = 1; // r187 defaults channel to 0; set 1 explicitly for uv1
+
+// Option C: separate lightmap (color/illuminance data) on MeshStandardMaterial
+const lightMap = await texLoader.loadAsync('/textures/lightmap.png');
+lightMap.flipY = false;
+lightMap.colorSpace = THREE.SRGBColorSpace; // use THREE.LinearSRGBColorSpace for .exr via EXRLoader
+lightMap.channel = 1;
+```
+
+## Pitfalls
+
+- **Assuming `lightMap` or `aoMap` auto-select `uv1`**: since three.js r151 (r152+ for `uv1`, verified in r187 `WebGLPrograms.js`), every map reads `texture.channel`, which defaults to `0` (`uv`). If you leave `channel = 0` while your bake sits in the second UV set, lighting maps onto the tiled `uv` channel instead of `uv1`.
+- **Double tone mapping and clipped HDR**: `bpy.ops.object.bake()` and `img.save()` ignore `scene.view_settings.view_transform`, while `float_buffer=False` clamps highlights above `1.0`. To bake a view-transformed PNG, create the image with `float_buffer=True`, export with `img.save_render(filepath, scene=scene)`, and set `toneMapped: false` on `MeshBasicMaterial`. To let three.js tone-map at runtime, save a float `.exr` (`img.file_format = 'OPEN_EXR'`, `img.save()`) and load it with `EXRLoader` from `'three/addons/loaders/EXRLoader.js'` (see [tone-mapping](/wiki/tone-mapping)).
+- **Forgetting `flipY = false`**: `TextureLoader` defaults `flipY` to `true`, whereas glTF and Blender UV coordinates expect `flipY = false`. Baked textures appear vertically mirrored if you skip this.
+- **No active image node on a material slot**: `bpy.ops.object.bake` raises a `RuntimeError` if any material on the target object lacks an active `ShaderNodeTexImage` pointing to the target image, or creates feedback artifacts if that node is wired into the shader output.
+
+## Version notes
+
+- **three.js r151 / r152 through r187**: `texture.channel` (default `0`) was added in r151 (where `channel = 1` mapped to `uv2`) and updated in r152 so `channel = 1` maps to `uv1`. Set `texture.channel = 1` explicitly for `aoMap` and `lightMap` on `uv1`, even though legacy comments in `MeshStandardMaterial.js` still say "Requires a second set of UVs."
+- **Blender 5.2.3 LTS**: `bpy.ops.object.bake` supports `margin_type='EXTEND'` to prevent dark mipmap seams across UV island borders.

@@ -1,0 +1,111 @@
+---
+title: Disposal and memory management
+summary: Freeing GPU buffers, textures, materials, and render targets with dispose(), avoiding common leaks, and tracking counts with renderer.info.memory.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
+  - title: three.js r187 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
+  - title: three.js r187 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
+  - title: three.js r187 src/core/RenderTarget.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js
+  - title: three.js r187 src/core/Object3D.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js
+  - title: three.js r187 src/renderers/webgl/WebGLInfo.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLInfo.js
+  - title: three.js r187 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
+  - title: three.js r187 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
+  - title: three.js r187 src/materials/ShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 src/extras/PMREMGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js
+  - title: three.js manual - Cleanup
+    url: https://threejs.org/manual/pages/cleanup.html
+related: [renderer-setup, draw-calls-and-instancing]
+tags: [performance, memory]
+---
+
+## Mental model
+
+JavaScript's garbage collector frees CPU objects when references disappear, but it does **not** automatically free GPU allocations (vertex buffers, index buffers, compiled shader programs, textures, and framebuffers) held inside the WebGL context. Calling `scene.remove(mesh)` detaches the node from the scene graph while leaving its GPU buffers allocated indefinitely.
+
+You must explicitly call `.dispose()` on each GPU resource type when it is no longer needed:
+
+- **`BufferGeometry.dispose()`**: frees vertex and index GPU buffers.
+- **`Material.dispose()`**: frees shader program references, but does **not** dispose textures attached to `map`, `normalMap`, `roughnessMap`, etc., because textures are often shared across materials.
+- **`Texture.dispose()`**: frees the GPU texture upload. If you loaded `ImageBitmap` data manually, call `texture.source.data?.close?.()` as well.
+- **`WebGLRenderTarget.dispose()`**: frees offscreen framebuffer and color/depth attachment textures.
+- **`Object3D.dispose()`**: frees GPU resources owned directly by that `Object3D` subclass (such as `instanceMatrix` on `InstancedMesh`), but does **not** dispose `geometry`, `material`, or textures on standard meshes (`BatchedMesh.dispose()` is an exception: it also disposes its internally owned batched `geometry` and matrix/color textures).
+
+Check live GPU resource counts at any time with `renderer.info.memory.geometries` and `renderer.info.memory.textures`. If those numbers climb every time a view, level, or modal mounts and unmounts, something is leaking.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+function disposeMaterial(material) {
+  for (const value of Object.values(material)) {
+    if (value && value.isTexture) {
+      value.dispose();
+    }
+  }
+  if (material.uniforms) {
+    for (const uniform of Object.values(material.uniforms)) {
+      const val = uniform && uniform.value;
+      if (val && val.isTexture) {
+        val.dispose();
+      } else if (Array.isArray(val)) {
+        val.forEach((item) => item && item.isTexture && item.dispose());
+      }
+    }
+  }
+  material.dispose();
+}
+
+function disposeObjectTree(root) {
+  root.traverse((node) => {
+    if (node.geometry) {
+      node.geometry.dispose();
+    }
+    if (node.material) {
+      if (Array.isArray(node.material)) {
+        node.material.forEach(disposeMaterial);
+      } else {
+        disposeMaterial(node.material);
+      }
+    }
+    node.dispose();
+  });
+}
+
+// Verify counts before and after teardown
+console.log('Before:', renderer.info.memory.geometries, renderer.info.memory.textures);
+scene.remove(model);
+disposeObjectTree(model);
+console.log('After:', renderer.info.memory.geometries, renderer.info.memory.textures);
+
+// When tearing down the entire canvas (e.g. SPA route unmount)
+renderer.setAnimationLoop(null);
+renderer.dispose();
+```
+
+If geometries or materials are shared across multiple meshes (for example a shared `BoxGeometry` or material cache), track ownership or reference counts before calling `.dispose()`, rather than blindly traversing and disposing shared assets when one mesh is removed.
+
+## Pitfalls
+
+- **Disposing a shared resource while another mesh still uses it**: Calling `mesh.geometry.dispose()` frees the GPU buffer for every mesh sharing that geometry. Share caches explicitly or only dispose per-instance resources.
+- **Forgetting `material` arrays and texture slots**: A `Mesh` can have an array of materials (multi-material glTF meshes), and each `MeshStandardMaterial` can hold `map`, `normalMap`, `roughnessMap`, `metalnessMap`, `aoMap`, and `emissiveMap`. Calling `material.dispose()` alone leaks all of those textures.
+- **Leaking `WebGLRenderTarget` and `PMREMGenerator` outputs**: Post-processing passes, custom shadow targets, and `pmrem.fromScene(...)` allocate offscreen GPU framebuffers and textures that are never attached to a `Scene` node. Keep and dispose the returned `WebGLCubeRenderTarget` (`envTarget.dispose()`), not just `.texture`, on resize or teardown.
+- **Assuming `Object3D.dispose()` cleans up a `Mesh`**: `Object3D.dispose()` only notifies listeners for object-owned buffers; it leaves `geometry` and `material` untouched.
+
+## Version notes
+
+- **r186**: `Object3D.dispose()` was added to core (`Object3D` subclasses overriding it must call `super.dispose()`).

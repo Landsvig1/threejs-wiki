@@ -1,0 +1,81 @@
+---
+title: Draw calls and instancing
+summary: Reducing draw calls with InstancedMesh, BatchedMesh, and mergeGeometries, and measuring them via renderer.info.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/renderers/webgl/WebGLInfo.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLInfo.js
+  - title: three.js r187 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
+  - title: three.js r187 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
+  - title: three.js r187 examples/jsm/utils/BufferGeometryUtils.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js
+  - title: three.js docs - InstancedMesh
+    url: https://threejs.org/docs/pages/InstancedMesh.html
+related: [disposal-and-memory, renderer-setup]
+tags: [performance, instancing]
+---
+
+## Mental model
+
+Every `Mesh` rendered with its own material and transform triggers a **draw call**: a CPU-to-GPU command (`gl.drawElements` / `gl.drawArrays`) that binds vertex buffers, uniforms, and shader state. Even simple meshes have a fixed CPU driver overhead per call. Hundreds or thousands of separate `Mesh` objects stall the CPU before the GPU is even busy.
+
+Measure draw calls via `renderer.info.render.calls` and `renderer.info.render.triangles`. By default `renderer.info.autoReset` is `true`, so counters reset at the start of every `renderer.render()` call. Shadow passes run inside that call and are counted automatically, but multi-pass post-processing (`EffectComposer`) calls `renderer.render()` per pass; set `renderer.info.autoReset = false` and call `renderer.info.reset()` once per frame to measure the full frame.
+
+Three techniques collapse many objects into one draw call, each suited to a different case:
+
+1. **`InstancedMesh`**: Best when hundreds or thousands of objects share the **exact same geometry and material** (trees, bullets, tiles). Each instance gets its own 4x4 transform matrix (`setMatrixAt`) and optional color (`setColorAt`), all drawn in a single call.
+2. **`BatchedMesh`**: Best when many objects share the **same material** but have **different geometries** (varied rocks, props, architectural pieces). You pre-allocate vertex/index/instance budgets, register geometries with `addGeometry()`, and spawn instances with `addInstance(geometryId)` while still moving or culling them individually.
+3. **`mergeGeometries()`**: Best for **static** geometry that shares a material and never moves independently. Merging bakes transforms into vertex positions up front, eliminating per-instance matrix overhead, at the cost of losing individual object transforms and per-object frustum culling.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// 1. InstancedMesh: same geometry + material, independent transforms
+const count = 500;
+const boxGeo = new THREE.BoxGeometry(0.5, 0.5, 0.5);
+const mat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+const instanced = new THREE.InstancedMesh(boxGeo, mat, count);
+
+const dummy = new THREE.Object3D();
+const color = new THREE.Color();
+for (let i = 0; i < count; i++) {
+  dummy.position.set((i % 25) - 12, 0, Math.floor(i / 25) - 10);
+  dummy.updateMatrix();
+  instanced.setMatrixAt(i, dummy.matrix);
+  instanced.setColorAt(i, color.setHSL(i / count, 0.6, 0.5));
+}
+instanced.instanceMatrix.needsUpdate = true;
+instanced.instanceColor.needsUpdate = true;
+
+// 2. BatchedMesh: different geometries, same material
+const sphereGeo = new THREE.SphereGeometry(0.3, 16, 12);
+const batched = new THREE.BatchedMesh(10, 5000, 10000, mat);
+const boxId = batched.addGeometry(boxGeo);
+const sphereId = batched.addGeometry(sphereGeo);
+const b1 = batched.addInstance(boxId);
+const s1 = batched.addInstance(sphereId);
+batched.setMatrixAt(b1, new THREE.Matrix4().makeTranslation(-2, 0, 0));
+batched.setMatrixAt(s1, new THREE.Matrix4().makeTranslation(2, 0, 0));
+
+// 3. Static geometry merge
+const g1 = new THREE.BoxGeometry(1, 1, 1).translate(-1, 0, 0);
+const g2 = new THREE.BoxGeometry(1, 1, 1).translate(1, 0, 0);
+const mergedGeo = mergeGeometries([g1, g2]);
+const staticMesh = new THREE.Mesh(mergedGeo, mat);
+
+// Read draw calls after renderer.render(scene, camera)
+console.log(renderer.info.render.calls, renderer.info.render.triangles);
+```
+
+## Pitfalls
+
+- **Forgetting `instanceMatrix.needsUpdate = true`**: Calling `setMatrixAt()` writes to the CPU `Float32Array` only. Without `instanced.instanceMatrix.needsUpdate = true` (and `instanceColor.needsUpdate = true` when using `setColorAt`), the GPU keeps rendering the initial identity transforms.
+- **Stale bounding sphere on `InstancedMesh`**: Three.js frustum-culls an `InstancedMesh` as a single bounding sphere. It computes `boundingSphere` automatically once on the first render, but moving instances later with `setMatrixAt()` leaves the cached sphere stale so the whole batch can vanish off-center. Call `instanced.computeBoundingSphere()` after moving instances, or set `instanced.frustumCulled = false`.
+- **Mismatched attributes in `mergeGeometries()`**: All geometries passed to `mergeGeometries()` must have the exact same attribute layout (for example, all indexed or all non-indexed, and matching `position`, `normal`, `uv`). A mismatch causes `mergeGeometries()` to return `null`.
+- **Material tinting with `setColorAt()`**: Instance colors multiply `material.color`. If `material.color` is black (`0x000000`), every instance renders black regardless of `setColorAt()`. Keep `material.color` white (`0xffffff`).

@@ -1,0 +1,113 @@
+---
+title: Cascaded shadow maps
+summary: Why one directional shadow camera blurs on large scenes, how CSM splits the view into cascades, the r187 CSM options, and a cheaper single-camera fit.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 examples/jsm/csm/CSM.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSM.js
+  - title: three.js r187 examples/jsm/csm/CSMHelper.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSMHelper.js
+  - title: three.js r187 examples/jsm/csm/CSMShader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSMShader.js
+  - title: three.js r187 src/renderers/webgl/WebGLShadowMap.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js
+  - title: three.js r187 src/lights/DirectionalLightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLightShadow.js
+related: [lights-and-shadows, realtime-lighting-without-baking, renderer-setup]
+tags: [shadows, lighting, performance]
+---
+
+## Mental model
+
+A shadow map is a depth image rendered from the light. A `DirectionalLight` uses an orthographic shadow camera, a box in light space, and every pixel of the map covers `boxWidth / mapSize` world units. For a 2048 map and a 50-unit box that is about 2.4 cm per texel: crisp. Stretch the same map over a 2000-unit terrain and a texel is about 1 m: blobs, staircase edges, and shadows that crawl as the camera turns.
+
+The root problem is that a camera needs fine shadow detail near it and almost none far away, but one orthographic box has uniform resolution. **Cascaded shadow maps (CSM)** split the camera's view frustum into depth slices (cascades). Each slice gets its own shadow camera fitted tightly around it, so near slices have small boxes (high texel density) and far slices have large boxes (low density, which is fine at that distance). The fragment shader picks the cascade by view depth.
+
+Cost scales with cascade count: each cascade is a full extra depth pass of the shadow casters, plus extra shadow-map samples in the fragment shader.
+
+## In code (r187)
+
+CSM lives in the addons and works with `WebGLRenderer` only (the file states WebGPU uses `CSMShadowNode`).
+
+```js
+import * as THREE from 'three';
+import { CSM } from 'three/addons/csm/CSM.js';
+import { CSMHelper } from 'three/addons/csm/CSMHelper.js';
+
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap; // PCFSoftShadowMap has fallen back to PCFShadowMap (with a warning) since r182
+
+const csm = new CSM({
+  camera,                       // required: the camera you render with
+  parent: scene,                // required: lights are added here
+  cascades: 3,                  // default 3
+  maxFar: 400,                  // default 100000; shadows end here
+  mode: 'practical',            // 'practical' | 'uniform' | 'logarithmic' | 'custom'
+  shadowMapSize: 2048,          // default 2048, per cascade
+  shadowBias: -0.0002,          // default 0.000001
+  lightDirection: new THREE.Vector3(1, -1, 0.5).normalize(),
+  lightIntensity: 3,            // default 3
+  lightNear: 1,                 // default 1
+  lightFar: 2000,               // default 2000
+  lightMargin: 200,             // default 200
+});
+
+// Every lit material that should receive CSM shadows
+csm.setupMaterial(groundMaterial);
+csm.setupMaterial(wallMaterial);
+
+// meshes still need castShadow / receiveShadow
+mesh.castShadow = true;
+ground.receiveShadow = true;
+
+function frame() {
+  camera.updateMatrixWorld();   // CSM reads camera.matrixWorld
+  csm.update();                 // fits each cascade to the current view
+  renderer.render(scene, camera);
+}
+
+function onResize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  csm.updateFrustums();         // recompute splits after any camera projection change
+}
+```
+
+### Parameters
+
+- **`cascades`**: number of slices. Each creates its own `DirectionalLight` with `castShadow = true`, added to `parent`. Two or three is typical; four is the practical upper bound.
+- **`maxFar`**: the far distance used for the splits is `min(camera.far, maxFar)`. Keep it well under `camera.far` for outdoor scenes. Shadow detail is spent on the range you set, not on the distance you can see.
+- **`mode`**: how split distances are chosen. `uniform` splits evenly. `logarithmic` packs splits near the camera. `practical` (default) is the average of the two (lambda 0.5), a sound default. `custom` calls `customSplitsCallback(cascades, near, far, target)` and you push normalized breaks (0 to 1, ending in 1) into `target`.
+- **`shadowMapSize`**: resolution of each cascade's map, so memory is `cascades x size^2`.
+- **`lightMargin`**: how far each light is pushed back along the light direction from its cascade's bounds. It must cover tall casters outside the view that still cast into it (a tower behind the camera shading the visible ground). Too small and shadows from off-screen objects pop out; too large wastes depth range, so keep `lightFar` consistent.
+- **`lightNear` / `lightFar`** (shadow camera near and far, shared) and **`shadowBias`** (one value for all cascades). Keep `lightFar` above `lightMargin` plus the scene depth along the light.
+- **`fade`** (property, not a constructor option): set `csm.fade = true` to blend between cascades. It toggles a `CSM_FADE` define on set-up materials the next time `updateFrustums()` runs, and enlarges shadow bounds slightly.
+
+### Helper and cleanup
+
+```js
+const helper = new CSMHelper(csm);
+scene.add(helper);
+// each frame, after csm.update():
+helper.update();
+```
+
+`CSMHelper` draws the frustum, cascade planes and each shadow box; `displayFrustum`, `displayPlanes` and `displayShadowBounds` toggle parts (call `updateVisibility()` after changing them). On teardown call `csm.remove()` (removes lights from `parent`) and `csm.dispose()` (removes the injected defines and `onBeforeCompile` from set-up materials), and call `helper.dispose()` if you used the helper.
+
+## When not to use CSM
+
+If the visible area is only moderately large, one shadow camera fitted to the view each frame costs a third of the work. Compute the world-space corners of the camera frustum cut at a shadow distance, transform them into light space, take their bounding box, and use it as the `DirectionalLight.shadow.camera` extents. Snap the box center to whole texels so shadows do not shimmer while the camera moves. This is what CSM does per cascade; with one cascade you lose the near/far density split, but you save passes.
+
+## Pitfalls
+
+- **Materials not set up are over-lit.** CSM adds one full-strength `DirectionalLight` per cascade. A material passed to `csm.setupMaterial` uses only the light of its cascade; any other lit material takes the default path and adds up all of them, so with 3 cascades it receives 3x the sun (and every cascade's shadow map). Call `setupMaterial` on every lit material in the scene (including ones loaded later from glTF), before first render.
+- **`setupMaterial` replaces `onBeforeCompile`.** It assigns its own function, so any existing `onBeforeCompile` patch on that material is overwritten. Chain yours after, or apply CSM first and wrap the result.
+- **Global shader patch.** Constructing `CSM` overwrites `ShaderChunk.lights_fragment_begin` and `lights_pars_begin` for the whole page. The default path is kept for materials without `USE_CSM`, but it is a global side effect; do not mix with other code that patches those chunks.
+- **Forgetting `updateFrustums()`.** Changing `camera.fov`, `aspect`, `near` or `far` without it leaves stale cascade boxes: shadows fit to the old view.
+
+## Version notes
+
+- **r182**: `PCFSoftShadowMap` is deprecated and falls back to `PCFShadowMap` with a warning (`PCFShadowMap` itself became soft).
+- **r186**: the warning text changes to "has been removed"; behaviour is unchanged. Do not set `PCFSoftShadowMap` for CSM.
+All names and defaults above are read from the r187 source (`CSM.js` constructor and its `Data` typedef). The doc comment on `lightFar` in r187 is mislabelled `lightNear` in the typedef; the constructor default for `lightFar` is `2000`.

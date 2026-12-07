@@ -1,0 +1,7 @@
+{
+  "slug": "starter",
+  "title": "Starter path",
+  "summary": "Fixture path with one course.",
+  "audience": "Someone new to three.js.",
+  "courses": ["foundations"]
+}

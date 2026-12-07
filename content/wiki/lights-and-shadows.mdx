@@ -1,0 +1,97 @@
+---
+title: Lights and shadows
+summary: Light types, physical light units since r155, shadow map types, bias vs normalBias, and fitting the directional shadow frustum.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+  - title: three.js r187 src/renderers/webgl/WebGLShadowMap.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js
+  - title: three.js r187 src/lights/LightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/LightShadow.js
+  - title: three.js r187 src/lights/DirectionalLightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLightShadow.js
+  - title: three.js r187 src/lights/PointLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/PointLight.js
+  - title: three.js r187 src/lights/DirectionalLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLight.js
+  - title: three.js r187 src/lights/SpotLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/SpotLight.js
+  - title: three.js r187 src/lights/RectAreaLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/RectAreaLight.js
+  - title: three.js r187 src/lights/AmbientLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/AmbientLight.js
+  - title: three.js r187 src/lights/HemisphereLight.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/HemisphereLight.js
+  - title: three.js r187 src/lights/LightProbe.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/LightProbe.js
+  - title: three.js r187 src/helpers/CameraHelper.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/helpers/CameraHelper.js
+  - title: three.js docs - DirectionalLightShadow
+    url: https://threejs.org/docs/pages/DirectionalLightShadow.html
+related: [materials-pbr, tone-mapping]
+tags: [lighting, shadows]
+---
+
+## Mental model
+
+three.js provides six common direct/fill light types (plus `LightProbe` for spherical-harmonics diffuse IBL), each with different cost and shadow support:
+
+- **Fill lights (no shadows)**: `AmbientLight` (uniform omnidirectional fill) and `HemisphereLight` (sky-to-ground gradient).
+- **Shadow-casting lights**: `DirectionalLight` (parallel rays like the sun, uses an `OrthographicCamera` shadow frustum), `SpotLight` (cone with `angle` and `penumbra`, uses a `PerspectiveCamera` frustum), and `PointLight` (omnidirectional, renders a 6-face cube shadow map, making it the most expensive).
+- **Area light (no built-in shadows)**: `RectAreaLight` (rectangular emitter; supports only `MeshStandardMaterial` and `MeshPhysicalMaterial`, and requires `RectAreaLightUniformsLib.init()` on `WebGLRenderer`).
+
+Since **r155**, three.js uses physically based light units by default: `AmbientLight` and `DirectionalLight` intensities are no longer multiplied by `Math.PI` behind the scenes, and `PointLight` / `SpotLight` use inverse-square falloff (`decay = 2` by default) in candela-like units. Old pre-r155 tutorials with `intensity = 1` on a `PointLight` at 10 meters away look nearly pitch black; increase intensity (for example `50` to `200`) or tune `distance` and `decay` to match your scene scale (1 unit = 1 meter).
+
+Shadows work by rendering the scene from the light's point of view into a depth texture (`shadow.map`, default `512x512`). During the main camera pass, each fragment compares its depth against the shadow map:
+
+- **Shadow map types**: `THREE.PCFShadowMap` (percentage-closer filtering, the default in `WebGLRenderer`) produces soft-filtered edges. `THREE.BasicShadowMap` is faster with hard aliased edges. `THREE.VSMShadowMap` blurs variance moments for soft penumbras but makes all receivers cast shadows and can leak light.
+- **`shadow.bias` and `shadow.normalBias`**: Depth precision limits cause surfaces to shadow themselves ("shadow acne", visible as striped moire patterns). A small negative `bias` (such as `-0.0005`) offsets depth along the light ray, while `normalBias` (such as `0.02`) offsets sample positions along the surface normal. Too much `bias` detaches shadows from object bases ("peter panning").
+- **Frustum fitting**: `DirectionalLightShadow` defaults to an orthographic box of `[-5, 5]` on X and Y (`near: 0.5`, `far: 500`). Anything outside that box casts no shadows, while making the box huge wastes texels and makes shadow edges blocky. Fit `left`, `right`, `top`, `bottom`, `near`, and `far` tightly around your playable area.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+
+const sun = new THREE.DirectionalLight(0xfff5e4, Math.PI);
+sun.position.set(12, 20, 10);
+sun.castShadow = true;
+
+// Resolution and artifact tuning
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.bias = -0.0005;
+sun.shadow.normalBias = 0.02;
+
+// Fit orthographic shadow frustum to a 20m x 20m area
+const cam = sun.shadow.camera;
+cam.left = -10;
+cam.right = 10;
+cam.top = 10;
+cam.bottom = -10;
+cam.near = 1;
+cam.far = 50;
+cam.updateProjectionMatrix();
+
+// Visualize the shadow frustum while tuning
+const shadowHelper = new THREE.CameraHelper(sun.shadow.camera);
+```
+
+## Pitfalls
+
+- **Forgetting `castShadow` and `receiveShadow`**: Enabling `renderer.shadowMap.enabled = true` is not enough. You must set `light.castShadow = true`, `casterMesh.castShadow = true`, and `receiverMesh.receiveShadow = true`.
+- **Shadow frustum too large or un-updated**: Leaving `DirectionalLightShadow` at `[-5, 5]` clips shadows on larger scenes, while expanding it to `[-200, 200]` at `1024x1024` gives ~40 cm per texel. Always call `sun.shadow.camera.updateProjectionMatrix()` after changing bounds.
+- **Shadow acne vs peter panning**: Striped self-shadowing means `bias` / `normalBias` is too close to `0`. Floating shadows detached from feet or tires means `bias` is too large.
+- **Using `PCFSoftShadowMap`**: `PCFSoftShadowMap` is deprecated and removed in `WebGLShadowMap` (falling back to `PCFShadowMap` with a console warning). Use `THREE.PCFShadowMap` directly.
+- **Moving `DirectionalLight.target` or `SpotLight.target`**: Moving `light.target.position` away from `(0, 0, 0)` has no effect unless you also call `scene.add(light.target)` so its `matrixWorld` updates.
+
+## Version notes
+
+- **r155**: Legacy lighting was disabled by default (`useLegacyLights` was removed in **r165**), making `decay = 2` on `PointLight`/`SpotLight` active by default and removing the hidden `Math.PI` intensity multiplier.
+- **r182**: `PCFSoftShadowMap` was deprecated on `WebGLRenderer` as `PCFShadowMap` became soft.
+- **r186**: `PCFSoftShadowMap` was removed in `WebGLShadowMap` (kept only as a `@deprecated` constant that warns and falls back to `PCFShadowMap`).

@@ -1,0 +1,107 @@
+---
+title: Raycasting and picking
+summary: Turning a pointer position into a ray, intersecting meshes, instances, batches, points and lines, and keeping picking cheap.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/core/Raycaster.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Raycaster.js
+  - title: three.js r187 src/core/Layers.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Layers.js
+  - title: three.js r187 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
+  - title: three.js r187 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
+  - title: three.js r187 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
+  - title: three.js r187 src/objects/Points.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Points.js
+  - title: three.js r187 src/objects/Line.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Line.js
+related: [scene-graph-and-transforms, draw-calls-and-instancing, particles, labels-and-lines]
+tags: [interaction, raycasting]
+---
+
+## Mental model
+
+Picking in three.js is geometry math on the CPU, not a GPU readback. A `Raycaster` holds one world-space `Ray` (origin plus direction). You hand it objects, it calls each object's own `raycast()` method, and returns hits sorted nearest first. Meshes test triangles, `Points` test distance to the ray, `Line` tests segment distance, `Sprite` tests its quad.
+
+Two consequences follow. First, whatever the GPU draws and what the CPU tests can disagree: vertex shader displacement, `visible = false`, and a stale `matrixWorld` are all invisible or misleading to the test. Second, cost scales with triangles tested, so the work is in limiting what you cast against.
+
+Each hit is an object with `distance`, `point` (world space), `object`, and type-specific fields: `face`, `faceIndex`, `uv`, `normal` for meshes; `instanceId` for `InstancedMesh`; `batchId` for `BatchedMesh`; `index` for points and lines (segment start vertex for lines), plus `distanceToRay` for points.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+
+function setPointer(event, canvas) {
+  const r = canvas.getBoundingClientRect();
+  pointer.x = ((event.clientX - r.left) / r.width) * 2 - 1;
+  pointer.y = -((event.clientY - r.top) / r.height) * 2 + 1;
+}
+
+function pick(camera, targets) {
+  raycaster.setFromCamera(pointer, camera);
+  return raycaster.intersectObjects(targets, true); // recursive, sorted by distance
+}
+```
+
+`setFromCamera` takes normalized device coordinates in `[-1, 1]`, with y up, and supports perspective and orthographic cameras only. Measure against the canvas rectangle, not `window`, or picking drifts when the canvas is offset.
+
+**Resolve the hit back to your own object.** With `recursive: true` the hit is often a child mesh of a glTF group. Walk `hit.object.parent` until you find an object with your own `userData` tag.
+
+**Layers** filter before any math runs. `raycaster.layers` is tested against each object's `layers` with a bit mask, so a hit needs at least one shared layer:
+
+```js
+const PICKABLE = 1;
+raycaster.layers.set(PICKABLE);          // raycaster only sees layer 1
+mesh.layers.enable(PICKABLE);            // mesh is on layers 0 and 1
+decoration.layers.disable(PICKABLE);
+```
+
+Rendering uses the same system through `camera.layers`, so a pick proxy on its own layer can be invisible to the camera yet pickable.
+
+**Instances and batches:**
+
+```js
+const hit = raycaster.intersectObject(instanced, false)[0];
+if (hit) console.log(hit.instanceId);   // index into setMatrixAt / setColorAt
+
+const bhit = raycaster.intersectObject(batched, false)[0];
+if (bhit) console.log(bhit.batchId);    // the instance id returned by addInstance
+```
+
+`InstancedMesh.raycast` loops over `count` instances after a bounding sphere test. `BatchedMesh.raycast` skips instances that are deleted or have `visible` false.
+
+**Points and lines** have no area, so a pixel-exact ray would almost never hit. They use a distance threshold in world units:
+
+```js
+raycaster.params.Points.threshold = 0.05;
+raycaster.params.Line.threshold = 0.05;
+```
+
+The defaults are `1` for both. That is huge for a scene measured in centimetres and tiny for one measured in kilometres, so set it per scene.
+
+**Pointer events versus per-frame casts.** Cast inside `pointerdown` and `click` handlers: one cast per user action. For hover, cast at most once per frame, store the latest pointer position in the handler, and do the cast in the render loop. Casting inside every `pointermove` can run several times per frame on high-rate mice.
+
+## Pitfalls
+
+- **Hidden objects still hit.** `Mesh.raycast` does not read `visible`; an invisible mesh is still picked unless a parent's `raycast` returns `false` or its layers differ. Use layers or filter the target list. (`BatchedMesh` is the exception, per instance.)
+- **Stale `matrixWorld`.** The ray is tested against the last computed world matrices. Moving an object and casting before a render gives the old position. Call `scene.updateMatrixWorld()` first, or `obj.updateWorldMatrix(true, false)`.
+- **Stale bounds.** Meshes and `Points` test the geometry's cached `boundingSphere` first. After you rewrite positions (animated points, deformed meshes) call `geometry.computeBoundingSphere()` or hits near the moved vertices are rejected. For `InstancedMesh`, recompute `boundingSphere` after moving instances.
+- **Back faces.** Triangles are tested against `material.side`. A `FrontSide` mesh cannot be hit from behind or from inside; use `DoubleSide` on the material or a separate pick proxy.
+- **GPU displacement is invisible.** Shader-moved vertices (see custom-shaders) are tested at their original positions.
+- **Sprites need the camera.** `Sprite.raycast` logs an error if `raycaster.camera` is unset; always use `setFromCamera`.
+- **Edge double hits.** A ray along a shared triangle edge can report two coincident hits.
+
+## Performance
+
+Cost is roughly triangles in the target list. In order of payoff: cast only against a pickable list (not `scene.children`), pass `recursive: false` when you already hold the meshes, use `raycaster.far` to cap distance, and pick against low-poly proxy meshes on a pick-only layer. When a single mesh has hundreds of thousands of triangles, the third-party package `three-mesh-bvh` adds a spatial index to geometry for accelerated raycasts; it is not part of three.js, so check its docs for the integration steps.
+
+## Version notes
+
+- `batchId` on `BatchedMesh` hits and the `Raycaster` signature shown here are verified in r187 source. Verify any older-release behavior against that release before relying on it.

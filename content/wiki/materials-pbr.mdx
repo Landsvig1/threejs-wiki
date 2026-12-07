@@ -1,0 +1,102 @@
+---
+title: PBR materials and environment maps
+summary: Using MeshStandardMaterial and MeshPhysicalMaterial, roughness/metalness workflows, environment maps, and when to pick Basic or Lambert.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/materials/MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js
+  - title: three.js r187 src/materials/MeshPhysicalMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js
+  - title: three.js r187 src/scenes/Scene.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/scenes/Scene.js
+  - title: three.js r187 src/extras/PMREMGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js
+  - title: three.js r187 src/materials/MeshBasicMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshBasicMaterial.js
+  - title: three.js r187 src/materials/MeshLambertMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshLambertMaterial.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 examples/jsm/environments/RoomEnvironment.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/environments/RoomEnvironment.js
+  - title: three.js r187 examples/jsm/loaders/HDRLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js
+  - title: three.js docs - MeshStandardMaterial
+    url: https://threejs.org/docs/pages/MeshStandardMaterial.html
+related: [color-management, tone-mapping, lights-and-shadows]
+tags: [materials, pbr]
+---
+
+## Mental model
+
+`MeshStandardMaterial` models surfaces with physically based rendering (PBR) using two core parameters:
+
+- **`roughness`** (`0.0` to `1.0`, default `1.0`): controls microfacet scattering. `0.0` is a mirror-sharp highlight; `1.0` is fully matte.
+- **`metalness`** (`0.0` to `1.0`, default `0.0`): controls whether a surface behaves as a dielectric (plastic, wood, stone at `0.0`) or a bare conductor (gold, steel, aluminum at `1.0`). Non-metals reflect white light at grazing angles and take their color from diffuse scattering; metals have no diffuse reflection and tint their specular reflections by `color`.
+
+Because conductors reflect their surroundings rather than diffusing direct lights, a metallic `MeshStandardMaterial` looks almost black unless the scene provides an **environment map** (`scene.environment` or `material.envMap`).
+
+`MeshPhysicalMaterial` extends `MeshStandardMaterial` with extra shader lobes (`clearcoat`, `transmission`, `ior`, `sheen`, `iridescence`). Those features cost more fragment instructions (and `transmission` triggers an extra background render pass), so only use `MeshPhysicalMaterial` when you need them.
+
+When you do not need PBR reflections:
+
+- **`MeshBasicMaterial`**: completely unlit, ignores direct lights and `scene.environment` (though it can still sample an explicit `material.envMap`). Best for baked-lighting scenes, wireframes, skyboxes, and debug helpers.
+- **`MeshLambertMaterial`**: cheap non-PBR Gouraud/diffuse shading without GGX microfacet specular (still supports simple `envMap` / `scene.environment` reflections via `combine` and `reflectivity`). Useful for low-cost stylized or mobile meshes.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { HDRLoader } from 'three/addons/loaders/HDRLoader.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+const scene = new THREE.Scene();
+
+// Quick studio IBL without external HDR files
+const pmrem = new THREE.PMREMGenerator(renderer);
+const roomEnvScene = new RoomEnvironment();
+const envTarget = pmrem.fromScene(roomEnvScene, 0.04);
+scene.environment = envTarget.texture;
+scene.environmentIntensity = 0.8;
+roomEnvScene.dispose();
+pmrem.dispose();
+// On teardown: envTarget.dispose();
+
+// Or load an equirectangular .hdr environment map
+const hdrLoader = new HDRLoader();
+hdrLoader.load('/env/studio_1k.hdr', (hdrTexture) => {
+  hdrTexture.mapping = THREE.EquirectangularReflectionMapping;
+  scene.environment = hdrTexture;
+});
+
+const metal = new THREE.MeshStandardMaterial({
+  color: 0xd4af37,
+  metalness: 1.0,
+  roughness: 0.25,
+});
+
+const glass = new THREE.MeshPhysicalMaterial({
+  color: 0xffffff,
+  metalness: 0.0,
+  roughness: 0.05,
+  transmission: 1.0,
+  ior: 1.5,
+});
+```
+
+Dispose `RoomEnvironment` and intermediate `PMREMGenerator` instances once the environment target is generated, and keep `envTarget` so you can call `envTarget.dispose()` on teardown (disposing only `.texture` leaks the `WebGLCubeRenderTarget` framebuffers).
+
+## Pitfalls
+
+- **Black metals**: Setting `metalness: 1.0` in a scene with only `DirectionalLight` and `AmbientLight` (no `scene.environment`) leaves metallic faces near black. Always attach `scene.environment` when rendering PBR metals.
+- **Multiplying `roughness` with `roughnessMap`**: three.js multiplies `material.roughness` by the green channel of `roughnessMap`. Because `roughness` defaults to `1.0`, setting `roughness: 0.5` halves your map's values instead of overriding them. Leave `roughness: 1.0` when driving roughness from a texture.
+- **Expecting `material.envMapIntensity` to scale `scene.environment`**: `material.envMapIntensity` only scales `material.envMap` when set directly on the material; use `scene.environmentIntensity` to scale `scene.environment`.
+- **Using `MeshPhysicalMaterial` everywhere**: Swapping `MeshStandardMaterial` for `MeshPhysicalMaterial` across hundreds of opaque props increases shader compilation time and fragment cost for zero visual difference if `clearcoat`/`transmission`/etc. stay at `0`.
+
+## Version notes
+
+- **r163**: `scene.environmentIntensity` was added; `material.envMapIntensity` was scoped to `material.envMap` rather than `scene.environment`.
+- **r180**: `RGBELoader` was renamed to `HDRLoader`.
+- **r187**: PMREM was rebuilt on cube render targets and `CubeUVReflectionMapping` was removed, which can slightly alter reflections on environment-lit materials compared to r186.

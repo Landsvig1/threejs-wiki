@@ -1,0 +1,116 @@
+---
+title: Procedural geometry
+summary: Building meshes from code with BufferGeometry typed arrays, normals, merging, Shape/Lathe/Tube generators, and editing attributes at runtime.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
+  - title: three.js r187 src/core/BufferAttribute.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js
+  - title: three.js r187 examples/jsm/utils/BufferGeometryUtils.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js
+  - title: three.js r187 src/geometries/ExtrudeGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/ExtrudeGeometry.js
+  - title: three.js r187 src/geometries/LatheGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/LatheGeometry.js
+  - title: three.js r187 src/geometries/TubeGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/TubeGeometry.js
+  - title: three.js r187 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
+  - title: three.js r187 src/math/Frustum.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Frustum.js
+related: [uvs-in-code, procedural-textures, disposal-and-memory, draw-calls-and-instancing, animation-in-code]
+tags: [geometry, code]
+---
+
+## Mental model
+
+A `BufferGeometry` is a bag of named, flat typed arrays. Each `BufferAttribute` wraps one array plus an `itemSize` (3 for `position` and `normal`, 2 for `uv`), so vertex `i` lives at `array[i * itemSize]`. The renderer looks attributes up by name: `position`, `normal`, `uv`, and optionally `uv1`, `color` and others. Nothing else is required to draw a mesh except `position`.
+
+An optional `index` attribute lets triangles share vertices: three indices per triangle, pointing into the attribute arrays. Without an index, every three consecutive vertices form a triangle and nothing is shared.
+
+Sharing matters for shading. A vertex has exactly one normal, so a hard edge (a cube corner) needs the position repeated once per face, each copy with its own normal. A smooth surface wants one shared vertex and one averaged normal. "Indexed" and "smooth" tend to go together, "non-indexed" and "faceted" tend to go together, and most procedural geometry bugs are a mismatch between the two.
+
+Generated geometries (`ExtrudeGeometry`, `LatheGeometry`, `TubeGeometry`) are just functions that fill these arrays for you. After construction they are ordinary `BufferGeometry` objects.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { mergeVertices, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// 1. Hand-built quad: 4 vertices, 2 triangles via index, flat normal
+const positions = new Float32Array([
+  -1, -1, 0,   1, -1, 0,   1, 1, 0,   -1, 1, 0,
+]);
+const normals = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1]);
+const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
+
+const quad = new THREE.BufferGeometry();
+quad.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+quad.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+quad.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+quad.setIndex([0, 1, 2, 0, 2, 3]); // counter-clockwise = front face
+
+// 2. Normals: computeVertexNormals averages per shared vertex
+const grid = new THREE.PlaneGeometry(10, 10, 32, 32); // indexed
+grid.rotateX(-Math.PI / 2);
+grid.computeVertexNormals();
+
+// 3. Merge duplicate vertices (positions AND all other attributes must match)
+const welded = mergeVertices(new THREE.BoxGeometry(1, 1, 1, 4, 4, 4).toNonIndexed());
+// Smooth below a crease angle, hard above it. Returns a non-indexed geometry.
+const creased = toCreasedNormals(welded, THREE.MathUtils.degToRad(35));
+
+// 4. Generators
+const heart = new THREE.Shape();
+heart.moveTo(0, 0);
+heart.bezierCurveTo(0, -0.3, -0.6, -0.3, -0.6, 0.1);
+heart.bezierCurveTo(-0.6, 0.5, 0, 0.7, 0, 1);
+heart.bezierCurveTo(0, 0.7, 0.6, 0.5, 0.6, 0.1);
+heart.bezierCurveTo(0.6, -0.3, 0, -0.3, 0, 0);
+const extruded = new THREE.ExtrudeGeometry(heart, {
+  depth: 0.3, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.04, bevelSegments: 3,
+});
+
+const profile = [new THREE.Vector2(0.01, 0), new THREE.Vector2(0.5, 0.1),
+                 new THREE.Vector2(0.3, 0.8), new THREE.Vector2(0.4, 1)];
+const vase = new THREE.LatheGeometry(profile, 48); // revolves around Y
+
+const curve = new THREE.CatmullRomCurve3([
+  new THREE.Vector3(-2, 0, 0), new THREE.Vector3(0, 1, 1), new THREE.Vector3(2, 0, 0),
+]);
+const pipe = new THREE.TubeGeometry(curve, 64, 0.08, 8, false);
+
+// 5. Editing at runtime
+const wave = new THREE.PlaneGeometry(4, 4, 64, 64);
+const pos = wave.attributes.position;
+pos.setUsage(THREE.DynamicDrawUsage); // before the first render
+function tick(t) {
+  for (let i = 0; i < pos.count; i++) {
+    pos.setZ(i, Math.sin(pos.getX(i) * 2 + t) * 0.2);
+  }
+  pos.needsUpdate = true;
+  wave.computeVertexNormals();
+  wave.computeBoundingSphere(); // culling uses the cached sphere
+  wave.computeBoundingBox();
+}
+```
+
+`Shape` takes 2D path commands in the XY plane. `ExtrudeGeometry` pushes it along +Z by `depth` (default `1`) and defaults to `bevelEnabled: true`, `bevelThickness: 0.2`, so pass `bevelEnabled: false` for a plain prism. `LatheGeometry` revolves `(x, y)` profile points around the Y axis, so `x` is the radius. `TubeGeometry` takes `(path, tubularSegments = 64, radius = 1, radialSegments = 8, closed = false)`, where `path` is any 3D `Curve`.
+
+## Pitfalls
+
+- **Winding order.** A triangle whose vertices run clockwise as seen from the camera is culled by default (`FrontSide`). Symptom: the mesh is invisible from the side you built it for, visible from behind. Swap two indices.
+- **Wrong normals from `computeVertexNormals` on a cube.** On a geometry whose faces share corner vertices (a hand-built 8-vertex cube, or a mesh welded by position only) it averages across every triangle touching a vertex, so edges turn into soft gradients. `BoxGeometry` is fine because each face has its own vertices. Use a non-indexed geometry, or run `toCreasedNormals`.
+- **`mergeVertices` does not merge.** It compares every attribute, not only position. If `uv` or `normal` differ at a seam the vertices stay separate, which is usually what you want (UV seams, hard edges). It runs once at build time, not per frame.
+- **Stale bounding volumes.** Frustum culling calls `computeBoundingSphere()` only if `geometry.boundingSphere` is `null`. After you move vertices, the cached sphere is wrong: objects pop out at the screen edge or raycasts miss. Recompute both volumes after bulk edits.
+- **Changing `usage` or array size late.** Usage cannot change after the buffer is first uploaded, and a typed array cannot grow. Allocate the maximum size up front and use `geometry.setDrawRange(start, count)`.
+- **Forgetting `needsUpdate`.** Writing into `array` or via `setX/Y/Z` is invisible to the GPU until `attribute.needsUpdate = true`. For partial uploads call `attribute.addUpdateRange(start, count)` with offsets in array elements (vertex `i` of a `position` attribute starts at `i * 3`), then still set `needsUpdate = true`.
+- **Leaks.** Replacing `mesh.geometry` does not free the old one. Call `geometry.dispose()` (see [disposal-and-memory](/wiki/disposal-and-memory)).
+
+## Version notes
+
+- `toCreasedNormals` and `mergeVertices` live in the addon `three/addons/utils/BufferGeometryUtils.js` and are not exported from `three`. Both take and return plain `BufferGeometry` objects.
+- `BufferGeometry.computeVertexNormals` allocates a new `normal` attribute only when none exists or its `count` differs from `position`; otherwise it zeroes and refills the existing one, so a custom `normal` buffer you assigned is overwritten.

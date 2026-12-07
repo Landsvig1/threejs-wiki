@@ -1,0 +1,116 @@
+---
+title: Procedural textures
+summary: Generating textures in code with CanvasTexture and DataTexture, noise addons, wrapping, filtering, mipmaps, anisotropy, color space and memory cost.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
+  - title: three.js r187 src/textures/CanvasTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/CanvasTexture.js
+  - title: three.js r187 src/textures/DataTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/DataTexture.js
+  - title: three.js r187 src/renderers/webgl/WebGLTextures.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js
+  - title: three.js r187 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+  - title: three.js r187 examples/jsm/math/ImprovedNoise.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/math/ImprovedNoise.js
+  - title: three.js r187 examples/jsm/math/SimplexNoise.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/math/SimplexNoise.js
+related: [color-management, materials-pbr, uvs-in-code, disposal-and-memory, renderer-setup]
+tags: [textures, code]
+---
+
+## Mental model
+
+A texture is an image plus sampling rules. When you generate the image yourself you choose where the pixels live: in a 2D canvas (`CanvasTexture`) or in a raw typed array (`DataTexture`). The sampling rules are then the same as for a loaded file: how UVs outside `0..1` behave (`wrapS`, `wrapT`), how UVs are scaled (`repeat`, `offset`), and how texels are filtered when magnified or minified.
+
+Two questions decide almost every choice:
+
+1. **Is it color or data?** An albedo or emissive map holds color a human looks at, so it is sRGB-encoded and must be tagged `THREE.SRGBColorSpace`. Roughness, metalness, AO, normal, height and mask maps hold numbers, and stay `NoColorSpace` (the `Texture` default) so no decoding happens. See [color-management](/wiki/color-management).
+2. **What precision does it need?** Canvas gives 8-bit RGBA. A `DataTexture` can be `Float32Array` with `FloatType` or `HalfFloatType`, which suits heightfields and lookup tables, but 8-bit is enough for masks and noise used as albedo.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
+import { SimplexNoise } from 'three/addons/math/SimplexNoise.js';
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+
+// 1. CanvasTexture: draw with the 2D API, e.g. a checker albedo
+const canvas = document.createElement('canvas');
+canvas.width = canvas.height = 256;
+const ctx = canvas.getContext('2d');
+for (let y = 0; y < 8; y++) {
+  for (let x = 0; x < 8; x++) {
+    ctx.fillStyle = (x + y) % 2 ? '#e8e2d0' : '#2b2b2b';
+    ctx.fillRect(x * 32, y * 32, 32, 32);
+  }
+}
+const checker = new THREE.CanvasTexture(canvas); // sets needsUpdate for you
+checker.colorSpace = THREE.SRGBColorSpace;       // color data
+checker.wrapS = checker.wrapT = THREE.RepeatWrapping;
+checker.repeat.set(4, 4);
+checker.anisotropy = renderer.capabilities.getMaxAnisotropy();
+
+// 2. DataTexture: noise into a roughness map (RGBA, value in G)
+const size = 256;
+const data = new Uint8Array(size * size * 4); // 4 bytes per texel
+const perlin = new ImprovedNoise();
+for (let y = 0; y < size; y++) {
+  for (let x = 0; x < size; x++) {
+    // ImprovedNoise returns 0 at integer coordinates, so scale to fractions
+    const n = perlin.noise(x / 32, y / 32, 0.5); // roughly -1..1
+    const i = (y * size + x) * 4;
+    const g = Math.round((n * 0.5 + 0.5) * 255);
+    data[i] = data[i + 1] = data[i + 2] = g;
+    data[i + 3] = 255;
+  }
+}
+const roughnessTex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat, THREE.UnsignedByteType);
+roughnessTex.wrapS = roughnessTex.wrapT = THREE.RepeatWrapping;
+roughnessTex.magFilter = THREE.LinearFilter;
+roughnessTex.minFilter = THREE.LinearMipmapLinearFilter;
+roughnessTex.generateMipmaps = true;
+roughnessTex.needsUpdate = true; // DataTexture does NOT set this itself
+
+const mat = new THREE.MeshStandardMaterial({
+  map: checker,
+  roughnessMap: roughnessTex, // roughness reads the G channel
+  roughness: 1,
+});
+
+// 3. SimplexNoise: 2D, 3D and 4D variants
+const simplex = new SimplexNoise();
+const h = simplex.noise(0.3, 0.7);        // 2D
+const v = simplex.noise3d(0.3, 0.7, 0.1); // 3D, for tiling in time
+
+// 4. Rewrite pixels later
+data[0] = 255;
+roughnessTex.needsUpdate = true; // re-uploads the whole image
+
+// 5. Teardown
+checker.dispose();
+roughnessTex.dispose();
+```
+
+`DataTexture` defaults differ from `Texture`: filters are `NearestFilter`, `generateMipmaps` is `false` and `flipY` is `false`. A `CanvasTexture` keeps the `Texture` defaults (`LinearFilter` magnification, `LinearMipmapLinearFilter` minification, mipmaps on, `flipY` true), so canvas row 0 is the top of the image.
+
+## Pitfalls
+
+- **Wrong channel for packed maps.** `roughnessMap` samples the green channel (`roughnessmap_fragment.glsl.js`). A `RedFormat` texture puts data in R, so the shader reads 0 from G and the surface looks uniformly glossy. Write the value into G (or all of R, G, B) of an RGBA texture.
+- **Black texture from `DataTexture`.** Without `needsUpdate = true` the `version` stays 0 and `WebGLTextures` never uploads it (`texture.version > 0` guard).
+- **Washed-out or too-dark checker.** An albedo canvas left at `NoColorSpace` is treated as linear, so it looks pale. A data map tagged `SRGBColorSpace` is decoded and looks too dark and wrong in shading.
+- **Seams when tiling noise.** `ImprovedNoise` is not periodic over your texture size. A `repeat` above 1 shows a hard seam at the edge. Fix by sampling a 3D or 4D noise on a torus, or by blending the edges.
+- **Blocky magnification and shimmering distance.** Nearest filtering is the `DataTexture` default. Switch `magFilter` to `LinearFilter` and enable mipmaps if the texture is not a lookup table. Mipmaps need `generateMipmaps = true` with a mipmap `minFilter`.
+- **Oblique surfaces look blurry.** Set `anisotropy` (clamped to `renderer.capabilities.getMaxAnisotropy()`; default is `1`). Higher values cost fill rate.
+- **Memory.** Size is `width * height * bytesPerTexel`, plus about one third more for mipmaps. A 4096 by 4096 RGBA8 texture is 64 MB base, about 85 MB with mipmaps, and a `Float32` RGBA one is four times that. Prefer 1024 to 2048 for generated maps and `dispose()` replaced textures.
+- **Redrawing a canvas every frame.** Each `needsUpdate = true` re-uploads the whole image. Update only when contents change.
+
+## Version notes
+
+- `Texture.colorSpace` replaced the old `encoding` property in r152. This page assumes `colorSpace` throughout.
+- `ImprovedNoise` and `SimplexNoise` are addons (`three/addons/math/...`), not part of the `three` core import.

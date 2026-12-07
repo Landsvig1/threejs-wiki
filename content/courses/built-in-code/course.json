@@ -1,0 +1,117 @@
+{
+  "slug": "built-in-code",
+  "title": "Built in code",
+  "summary": "Make geometry, textures, UVs, animation, lighting and shaders in three.js r187 without a modelling tool, then export the result as glTF.",
+  "level": "intermediate",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "geometry",
+      "title": "Procedural geometry",
+      "page": "procedural-geometry",
+      "goal": "Build and update BufferGeometry from typed arrays and from shapes and curves.",
+      "exercise": "Generate a terrain grid from a height function, compute its normals, then extrude a 2D wall outline into a prism and bend a tube along a curve.",
+      "check": [
+        "What is the difference between an indexed and a non-indexed geometry, and when do normals look faceted?",
+        "What must you set after changing an attribute's array, and when do you need DynamicDrawUsage?",
+        "Why can an edited mesh disappear at the screen edge, and how do you fix it?"
+      ]
+    },
+    {
+      "id": "textures",
+      "title": "Procedural textures",
+      "page": "procedural-textures",
+      "goal": "Create color and data textures in code with the right filtering, wrapping and color space.",
+      "exercise": "Draw a checker pattern on a canvas for a CanvasTexture and generate a noise roughness map as a DataTexture. Tile both four times across a plane.",
+      "check": [
+        "Which defaults does DataTexture use that differ from Texture?",
+        "Which of your generated textures gets SRGBColorSpace?",
+        "When do you need needsUpdate = true on a texture?"
+      ]
+    },
+    {
+      "id": "uvs",
+      "title": "UVs in code",
+      "page": "uvs-in-code",
+      "goal": "Write UVs yourself with simple projections and add a second UV set for AO.",
+      "exercise": "Give a custom box-shaped building box-projected UVs with even texel density, then add a uv1 atlas and use it for an aoMap.",
+      "check": [
+        "Why does cylindrical projection produce a seam, and how do you fix it?",
+        "Which property tells a map to read uv1?",
+        "What can a hand-written uv1 not do that a real unwrapper can?"
+      ]
+    },
+    {
+      "id": "animation",
+      "title": "Animation in code",
+      "page": "animation-in-code",
+      "goal": "Build animation clips from keyframe tracks and blend between them with AnimationMixer.",
+      "exercise": "Make an idle bob and a run cycle for a simple unit from keyframe tracks, and crossfade between them when a key is pressed.",
+      "check": [
+        "How does a track name find the property it animates?",
+        "What drives mixer.update, and with which unit?",
+        "When is animating directly in the render loop the better choice?"
+      ]
+    },
+    {
+      "id": "lighting",
+      "title": "Lighting without Blender",
+      "page": "realtime-lighting-without-baking",
+      "goal": "Light a scene well in real time, and bake lighting in the browser when the scene is static.",
+      "exercise": "Light a small diorama with an environment map, a hemisphere and a directional light. Then bake it with ProgressiveLightMap at load time and compare frame times.",
+      "check": [
+        "What does screen-space AO cost compared to baked AO?",
+        "Does ProgressiveLightMap need a uv1 set from you in r187?",
+        "When does baking in the browser pay off, and when does it not?"
+      ]
+    },
+    {
+      "id": "shaders",
+      "title": "Custom shaders",
+      "page": "custom-shaders",
+      "goal": "Write a ShaderMaterial and extend a built-in material with onBeforeCompile.",
+      "exercise": "Add a wind sway to MeshStandardMaterial grass with onBeforeCompile, keeping lighting and shadows working, and make a broken shader report its error.",
+      "check": [
+        "Why extend a built-in material instead of writing a ShaderMaterial from scratch?",
+        "What is customProgramCacheKey for?",
+        "Where does TSL fit, and why is it not the route on WebGLRenderer here?"
+      ]
+    },
+    {
+      "id": "assets",
+      "title": "Using existing assets",
+      "page": "using-existing-assets",
+      "goal": "Find, check and load other people's models and textures, and fix them in code.",
+      "exercise": "Load a CC0 glTF model, normalise its scale and pivot, fix its texture color spaces and compress it with the glTF Transform CLI.",
+      "check": [
+        "What do you check in a licence before shipping an asset?",
+        "Which loaders and decoders does a compressed glTF need?",
+        "How do you scale a model to a known size in code?"
+      ]
+    },
+    {
+      "id": "export",
+      "title": "Exporting glTF from three.js",
+      "page": "gltf-export-from-three",
+      "goal": "Save a scene built in code as a GLB and load it back as an ordinary asset.",
+      "exercise": "Export your procedural building as GLB, load it in a fresh page with GLTFLoader and list what survived the round trip.",
+      "check": [
+        "What does GLTFExporter not export?",
+        "How do you get a binary GLB instead of JSON glTF?",
+        "Why does this close the Code only pipeline?"
+      ]
+    },
+    {
+      "id": "lod",
+      "title": "Level of detail and simplification",
+      "page": "lod-and-simplification",
+      "goal": "Generate lower-detail meshes in code and switch between them by distance.",
+      "exercise": "Make three levels of a detailed rock with SimplifyModifier, put them in a THREE.LOD and watch the switch as the camera moves.",
+      "check": [
+        "Why must you weld a non-indexed geometry before choosing the simplify count?",
+        "What does hysteresis prevent?",
+        "Why can LOD not pick a level per instance of an InstancedMesh?"
+      ]
+    }
+  ]
+}

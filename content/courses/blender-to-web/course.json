@@ -1,0 +1,57 @@
+{
+  "slug": "blender-to-web",
+  "title": "Blender to web, scripted",
+  "summary": "Generate, bake and export assets from Blender 5.2.3 by script and load them in three.js r187, with agents doing the clicking.",
+  "level": "intermediate",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "headless",
+      "title": "Headless Blender scripting",
+      "page": "blender-headless-scripting",
+      "goal": "Run a Blender Python script from the command line that builds geometry and fails loudly on errors.",
+      "exercise": "Write a script that builds a parametric crate from a --size argument and run it twice with different sizes. Break it on purpose and confirm the exit code is 1.",
+      "check": [
+        "What does each of -b, --factory-startup and --python-exit-code 1 protect you from?",
+        "How does a script read arguments passed after --?",
+        "Why should a build script be idempotent?"
+      ]
+    },
+    {
+      "id": "gltf",
+      "title": "glTF export and loading",
+      "page": "gltf-export-from-blender",
+      "goal": "Export a compact GLB from a script and load it in three.js with the right decoder.",
+      "exercise": "Export the crate as GLB with and without Draco, compare file sizes, and load both with GLTFLoader and DRACOLoader.",
+      "check": [
+        "Why can use_selection=True give you an empty GLB in a headless script?",
+        "What does export_yup do and why is it on by default?",
+        "When do you dispose a DRACOLoader?"
+      ]
+    },
+    {
+      "id": "baking",
+      "title": "Baked lighting",
+      "page": "baked-lighting-pipeline",
+      "goal": "Bake lighting to a second UV set and display it in three.js without double tone mapping or wrong colors.",
+      "exercise": "Bake AO for a small room onto a second UV set and use it as aoMap with channel 1. Then bake a combined lightmap and show it on MeshBasicMaterial.",
+      "check": [
+        "Which three.js property selects the second UV set, and what is its default?",
+        "Which baked texture is color data and which is not?",
+        "Does Blender's view transform apply when you save a baked image with img.save()?"
+      ]
+    },
+    {
+      "id": "agents",
+      "title": "Agents driving Blender",
+      "page": "agents-driving-blender",
+      "goal": "Let an agent generate assets safely and verify its output instead of trusting it.",
+      "exercise": "Write a verify step for the crate pipeline: render a preview PNG and validate the GLB, and make the pipeline fail when either step fails.",
+      "check": [
+        "Which tasks do agents handle reliably in Blender, and which do they not?",
+        "Why prefer headless scripts over an MCP server for repeatable builds?",
+        "Which MCP server did the 2026 CVEs hit?"
+      ]
+    }
+  ]
+}

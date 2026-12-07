@@ -1,0 +1,94 @@
+---
+title: Post-processing
+summary: Building an EffectComposer chain with RenderPass, bloom, anti-aliasing and OutputPass, with HDR targets, resizing and per-pass cost.
+three: r187
+verified: 2026-12-07
+sources:
+  - title: three.js r187 examples/jsm/postprocessing/EffectComposer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js
+  - title: three.js r187 examples/jsm/postprocessing/OutputPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js
+  - title: three.js r187 examples/jsm/postprocessing/UnrealBloomPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/UnrealBloomPass.js
+  - title: three.js r187 examples/jsm/postprocessing/RenderPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/RenderPass.js
+  - title: three.js r187 examples/jsm/postprocessing/SMAAPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SMAAPass.js
+  - title: three.js r187 examples/jsm/postprocessing/FXAAPass.js
+    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/FXAAPass.js
+  - title: three.js r187 src/renderers/webgl/WebGLOutput.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLOutput.js
+  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+related: [tone-mapping, color-management, draw-calls-and-instancing, renderer-setup, disposal-and-memory]
+tags: [post-processing, rendering]
+---
+
+## Mental model
+
+Post-processing renders the scene into an offscreen texture, then runs fullscreen-quad shaders over it. `EffectComposer` owns two render targets and ping-pongs between them: each pass reads one (`readBuffer`) and writes the other (`writeBuffer`), and the composer swaps them after any pass whose `needsSwap` is true. The last enabled pass gets `renderToScreen = true` and draws to the canvas.
+
+Two rules shape everything:
+
+1. **Inside the chain, values are linear and HDR.** The composer's default targets use `HalfFloatType`, so brightness above 1.0 survives between passes. That is what lets bloom pick out genuinely bright pixels.
+2. **Conversion to display happens once, at the end.** Offscreen rendering does not tone-map: in `WebGLPrograms` a material gets the renderer's tone mapping only when the current render target is `null` (or XR). `OutputPass` is the pass that applies `renderer.toneMapping`, `toneMappingExposure` and the `outputColorSpace` transfer, so it goes last. As tone-mapping explains, this also means per-material `toneMapped = false` has no effect once the scene is drawn into the composer: by the time `OutputPass` runs, it is just pixels.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { SMAAPass } from 'three/addons/postprocessing/SMAAPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+renderer.toneMapping = THREE.AgXToneMapping; // read by OutputPass, not by materials
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(
+  new THREE.Vector2(innerWidth, innerHeight), 0.8, 0.4, 1.0, // strength, radius, threshold
+);
+composer.addPass(bloom);
+composer.addPass(new SMAAPass());
+composer.addPass(new OutputPass());
+
+function frame() {
+  composer.render();   // replaces renderer.render(scene, camera)
+}
+
+function onResize() {
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+}
+```
+
+**Pass roles.** `RenderPass` draws the scene into the buffer (`needsSwap` false, so it writes in place). `UnrealBloomPass` blurs bright areas through five mip levels of half-float targets and adds them back. `threshold` is a luminance cutoff: with HDR input, a threshold of 1.0 isolates pixels that exceed displayable white.
+
+**Renderer-managed effects (r182+).** `new THREE.WebGLRenderer({ antialias: true, outputBufferType: THREE.HalfFloatType })` plus `renderer.setEffects([bloom, ...])` runs the passes inside `renderer.render()`, renders the scene with MSAA, and applies tone mapping and `outputColorSpace` itself. Do not add `OutputPass` in that mode (r187 warns). Everything else on this page describes `EffectComposer`.
+
+**Anti-aliasing.** The composer's targets do not use MSAA by default, so `antialias: true` on the renderer no longer smooths the scene once it passes through the composer. Add a pass. `SMAAPass` is documented to run in linear space, before `OutputPass`. `FXAAPass` is a cheaper single shader. The `SMAAPass` source contrasts the two ("Unlike `FXAAPass`, `SMAAPass` operates in `linear-srgb` so this pass must be executed before `OutputPass`"), which implies `FXAAPass` belongs after `OutputPass`, on display-referred color. In that case `OutputPass` is no longer last.
+
+**Resize.** `composer.setSize(w, h)` resizes both targets and calls `setSize` on every pass, multiplying by the composer's pixel ratio. If you change `renderer.setPixelRatio`, call `composer.setPixelRatio(...)` too. `UnrealBloomPass` allocates its own half-resolution targets from the `resolution` you gave it, and re-derives them in `setSize`.
+
+**Cost per pass.** Each fullscreen pass costs fill rate: pixels times shader work. Bloom is the heavy one (a bright-pass plus ten blur draws across five mips plus composite). At 4K or a high device pixel ratio, cap `setPixelRatio` (for example `Math.min(devicePixelRatio, 2)`) before removing passes. Disable a pass with `pass.enabled = false` rather than rebuilding the chain.
+
+**Dispose.** `composer.dispose()` frees its two targets and copy pass; also call `dispose()` on each pass you created (bloom owns many targets).
+
+## Pitfalls
+
+- **Missing `OutputPass`.** Scene looks dark and flat, tone mapping seems ignored, colors look linear. Add it last (or make sure something else converts to sRGB).
+- **Tone mapping set on materials only.** Setting `renderer.toneMapping` does nothing visible until `OutputPass` is in the chain; the pass reads the renderer's value and exposure at render time.
+- **Baked materials still look wrong.** `toneMapped: false` is ignored inside the chain (see tone-mapping). Render those layers after the composer with `renderer.autoClear = false`. This only suits overlays: the scene's depth is in the composer's target, so these layers are not hidden behind composited geometry. For baked scene geometry, bake to linear HDR (see tone-mapping) or use `NoToneMapping`.
+- **Bloom everywhere.** If bloom affects the whole image, `threshold` is too low for your exposure, or the input is LDR (a `UnsignedByteType` target clips at 1.0 so nothing exceeds a threshold of 1). Keep the default half-float targets; if you pass your own `renderTarget` to the constructor, give it `type: THREE.HalfFloatType`.
+- **`renderer.info` looks wrong.** Every pass calls `renderer.render` or draws a quad, and `info.autoReset` clears the counters at the start of each `render()`. After `composer.render()` you see only the last pass. Set `renderer.info.autoReset = false` and call `renderer.info.reset()` once per frame, as in draw-calls-and-instancing.
+- **Blurry on HiDPI.** Passes sized without pixel ratio. Always size through the composer.
+
+## Version notes
+
+All behavior above was checked against r187.
+
+- **r182**: `WebGLRenderer` gained `outputBufferType` and `setEffects()`. Tone mapping skipping offscreen targets is covered in the tone-mapping page (r155).

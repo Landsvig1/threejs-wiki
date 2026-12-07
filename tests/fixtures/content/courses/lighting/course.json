@@ -1,0 +1,17 @@
+{
+  "slug": "lighting",
+  "title": "Lighting",
+  "summary": "Fixture course used to test paths.",
+  "level": "intermediate",
+  "three": "r187",
+  "lessons": [
+    {
+      "id": "linear-light",
+      "title": "Linear light",
+      "page": "color-management",
+      "goal": "Explain why lighting math runs in linear space.",
+      "exercise": "Compare a scene with and without sRGB output.",
+      "check": ["What does the output color space change?"]
+    }
+  ]
+}

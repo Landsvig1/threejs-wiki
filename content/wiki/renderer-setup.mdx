@@ -1,0 +1,92 @@
+---
+title: Renderer setup
+summary: Configuring WebGLRenderer, clamping device pixel ratio, handling container resizes, and driving frames with setAnimationLoop.
+three: r187
+verified: 2026-12-06
+sources:
+  - title: three.js r187 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r187 src/core/Timer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js
+  - title: three.js r187 src/core/Clock.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Clock.js
+  - title: three.js r187 src/renderers/webgpu/WebGPURenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgpu/WebGPURenderer.js
+  - title: three.js r187 src/renderers/common/Renderer.js
+    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/common/Renderer.js
+  - title: three.js docs - WebGLRenderer
+    url: https://threejs.org/docs/pages/WebGLRenderer.html
+  - title: three.js manual - Responsive Design
+    url: https://threejs.org/manual/pages/responsive.html
+related: [scene-graph-and-transforms, color-management, disposal-and-memory]
+tags: [core, renderer]
+---
+
+## Mental model
+
+`WebGLRenderer` manages a WebGL 2 context on an HTML `<canvas>` (either one you pass in or one it creates at `renderer.domElement`). Two separate dimensions govern what appears on screen:
+
+- **CSS size**: the layout box of the `<canvas>` in CSS pixels.
+- **Drawing buffer size**: the actual pixel grid the GPU rasterizes into (`canvas.width` and `canvas.height`), equal to `CSS size * pixelRatio`.
+
+On high-DPI screens (`window.devicePixelRatio` of 3 or 4), rendering at full native resolution multiplies fragment shader work by 9x to 16x with little visible gain. Clamping pixel ratio to `Math.min(window.devicePixelRatio, 2)` keeps edges crisp while protecting frame times.
+
+For timing and rendering, use `renderer.setAnimationLoop(callback)` instead of calling `requestAnimationFrame` manually. `setAnimationLoop` integrates with WebXR session scheduling (where `requestAnimationFrame` stops working once a headset session starts) and passes the frame timestamp directly into your callback. Pass `null` to stop the loop.
+
+## In code (r187)
+
+```js
+import * as THREE from 'three';
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(
+  50,
+  window.innerWidth / window.innerHeight,
+  0.1,
+  1000
+);
+camera.position.z = 5;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+const timer = new THREE.Timer();
+timer.connect(document);
+
+function handleResize() {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+}
+window.addEventListener('resize', handleResize);
+
+renderer.setAnimationLoop((timestamp) => {
+  timer.update(timestamp);
+  const delta = timer.getDelta();
+  // update scene objects using delta
+  renderer.render(scene, camera);
+});
+```
+
+If the canvas lives inside a flex or grid container rather than filling `window`, observe the container with `ResizeObserver` instead of listening to `window.resize`, and pass `false` as the third argument to `renderer.setSize(width, height, false)` if CSS controls the canvas size.
+
+### WebGPURenderer status in r187
+
+`WebGPURenderer` (imported from `'three/webgpu'`) is shipped in core and falls back automatically to a WebGL 2 backend when WebGPU is unavailable (testable via `new WebGPURenderer({ forceWebGL: true })`). Unlike `WebGLRenderer`, its backend initializes asynchronously: either call `await renderer.init()` before `renderer.render(scene, camera)`, or use `renderer.setAnimationLoop()`, which is `async` on `WebGPURenderer` and returns a Promise (`await renderer.setAnimationLoop(...)` or attach `.catch(...)`). Unless you specifically need TSL node materials or WebGPU compute shaders, `WebGLRenderer` remains the simpler default in r187.
+
+## Pitfalls
+
+- **Updating `camera.aspect` without `updateProjectionMatrix()`**: Changing `camera.aspect`, `fov`, `near`, or `far` has no effect until `camera.updateProjectionMatrix()` runs. Resized viewports look stretched if you skip it.
+- **Unclamped `devicePixelRatio`**: Passing `window.devicePixelRatio` directly on 3x or 4x mobile displays causes severe GPU fill-rate bottlenecks. Always clamp to `2` (or `1.5` on heavy post-processing pipelines).
+- **Forgetting `timer.update()`**: Unlike the deprecated `Clock`, `THREE.Timer` does not advance on its own. Calling `timer.getDelta()` without `timer.update(timestamp)` returns `0`.
+- **Resizing CSS without updating the drawing buffer**: Stretching a canvas with CSS `width: 100%` without calling `renderer.setSize(...)` renders at the initial 300x150 buffer and blurs the image.
+- **Leaking `timer.connect(document)` and resize listeners**: `timer.connect(document)` registers a `visibilitychange` listener on `document`. Call `timer.dispose()` (which calls `timer.disconnect()`) and `window.removeEventListener('resize', handleResize)` during teardown to avoid leaking DOM listeners.
+
+## Version notes
+
+- **r163**: WebGL 1 support was removed; `WebGLRenderer` requires WebGL 2.
+- **r181**: `renderAsync()` on `WebGPURenderer` was deprecated in favor of `await renderer.init()` plus synchronous `renderer.render()`.
+- **r183**: `THREE.Clock` was deprecated in favor of `THREE.Timer` (which moved from addons into core in r179).
