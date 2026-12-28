@@ -1,0 +1,94 @@
+---
+title: Meshopt quantization and geometry extraction
+summary: Dequantizing KHR_mesh_quantization integer attributes to Float32 before calling applyMatrix4, merging, or uploading to BatchedMesh.
+three: r188
+verified: 2026-12-28
+sources:
+  - title: three.js r188 BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferGeometry.js
+  - title: three.js r188 GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: glTF 2.0 KHR_mesh_quantization specification
+    url: https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_mesh_quantization
+  - title: gltf-transform optimize CLI documentation
+    url: https://gltf-transform.dev/cli
+related: [using-existing-assets, draw-calls-and-instancing, gltf-export-from-blender]
+tags: [gltf, meshopt, geometry, performance]
+---
+
+## Mental model
+
+Running `@gltf-transform/cli optimize --compress meshopt` enables both `EXT_meshopt_compression` and `KHR_mesh_quantization`. To shrink file sizes by 60-85%, quantization replaces 32-bit float `position`, `normal`, and `uv` buffers with normalized 16-bit or 8-bit integer attributes (`Int16Array` / `Int8Array` / `Uint16Array` with `normalized = true`) and stores the original world bounds on the parent node's transform matrix.
+
+This renders accurately if you mount the loaded `gltf.scene` untouched, because the GPU unpacks normalized integers to `[-1, 1]` and multiplies by the node's `matrixWorld`. However, the moment you extract a mesh's `BufferGeometry` to bake its local transform (`geometry.applyMatrix4(matrixWorld)`), merge sub-meshes (`mergeGeometries`), or pack multiple meshes into a `BatchedMesh`, Three.js writes transformed floating-point coordinates straight back into the `Int16Array` / `Int8Array`. Values outside `[-1, 1]` silently clamp or wrap, collapsing multi-meter structures like bridges, arches, and trees into warped 1-meter cubes.
+
+Always dequantize any non-`Float32Array` or `normalized` attribute into a fresh `Float32BufferAttribute` before mutating vertices or feeding geometries into `mergeGeometries` / `BatchedMesh`.
+
+## In code (r188)
+
+```ts
+import * as THREE from 'three';
+
+function dequantizeAttribute(
+  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute
+): THREE.Float32BufferAttribute {
+  const out = new Float32Array(attr.count * attr.itemSize);
+  for (let i = 0; i < attr.count; i++) {
+    const base = i * attr.itemSize;
+    // getX/Y/Z/W automatically de-normalizes normalized Int/Uint attributes
+    out[base] = attr.getX(i);
+    if (attr.itemSize > 1) out[base + 1] = attr.getY(i);
+    if (attr.itemSize > 2) out[base + 2] = attr.getZ(i);
+    if (attr.itemSize > 3) out[base + 3] = attr.getW(i);
+  }
+  return new THREE.Float32BufferAttribute(out, attr.itemSize);
+}
+
+export function extractSafeGeometry(
+  root: THREE.Object3D,
+  nodeName: string
+): THREE.BufferGeometry | null {
+  root.updateWorldMatrix(true, true);
+  const target = root.getObjectByName(nodeName);
+  if (!(target instanceof THREE.Mesh) || !target.geometry) return null;
+
+  const geo = target.geometry.clone();
+  const keep = new Set(['position', 'normal', 'uv', 'uv1', 'color']);
+
+  for (const name of Object.keys(geo.attributes)) {
+    if (!keep.has(name)) {
+      geo.deleteAttribute(name);
+      continue;
+    }
+    const attr = geo.attributes[name];
+    if (
+      attr.normalized ||
+      !(attr instanceof THREE.BufferAttribute) ||
+      !(attr.array instanceof Float32Array)
+    ) {
+      geo.setAttribute(name, dequantizeAttribute(attr));
+    }
+  }
+
+  // Safe to bake parent quantization scale/offset now that attributes are Float32
+  const invParent = target.parent
+    ? new THREE.Matrix4().copy(target.parent.matrixWorld).invert()
+    : new THREE.Matrix4();
+  const localMat = new THREE.Matrix4().multiplyMatrices(invParent, target.matrixWorld);
+  geo.applyMatrix4(localMat);
+  geo.computeBoundingBox();
+  geo.computeBoundingSphere();
+  return geo;
+}
+```
+
+## Pitfalls
+
+- **World assets shrinking to 1 meter after Meshopt compression**: If a 20m bridge or 6m obelisk collapses to a tiny stub when swapping into an `InstancedMesh`, check `geo.attributes.position.array.constructor.name` and `geo.attributes.position.normalized`. If it is `Int16Array` or `Uint16Array`, `applyMatrix4()` overflowed the quantized buffer.
+- **`BatchedMesh.addGeometry()` attribute mismatch errors**: `BatchedMesh` requires identical attribute layouts and buffer types across every geometry added to the same batch. Quantized GLBs often mix `InterleavedBufferAttribute` and plain `Float32BufferAttribute`; dequantizing and normalizing to `{ position, normal, uv }` before `addGeometry()` eliminates runtime crashes.
+- **Losing indices unnecessarily**: Only call `toNonIndexed()` when merging multiple sub-meshes with incompatible indexing. Keep single extracted meshes indexed so post-transform GPU vertex cache efficiency stays high.
+
+## Version notes
+
+- `BufferAttribute.getX/Y/Z/W` handles normalized integer unpacking consistently through r188, making it the safest way to convert both `BufferAttribute` and `InterleavedBufferAttribute` to `Float32BufferAttribute`.
+- `MeshoptDecoder` is imported from `three/addons/libs/meshopt_decoder.module.js` and registered on `GLTFLoader` via `loader.setMeshoptDecoder(MeshoptDecoder)`.

@@ -1,0 +1,93 @@
+---
+title: Octahedral impostors and Vertex Animation Textures for 5,000+ units
+summary: "Scaling animated Three.js crowds to 5,000+ units using 3-tier LOD: SkinnedMesh up close, VAT mid-range, octahedral impostors far-range, and KTX2 textures."
+three: r188
+blender: 5.2.3
+verified: 2026-12-28
+sources:
+  - title: three.js r188 KTX2Loader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/KTX2Loader.js
+  - title: three.js r188 InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+  - title: three.js r188 SkinnedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/SkinnedMesh.js
+  - title: Khronos KTX-Software (toktx / Basis Universal)
+    url: https://github.com/KhronosGroup/KTX-Software
+related: [draw-calls-and-instancing, lod-and-simplification, animation-in-code, blender-cycles-vertex-ao-and-batched-army-lod]
+tags: [lod, impostors, vat, ktx2, performance, blender]
+---
+
+## Mental model
+
+Rendering 5,000 animated characters with individual `SkinnedMesh` rigs and `AnimationMixer` instances collapses frame rate: 5,000 skeletons x 24 bones = 120,000 matrix updates per frame on the CPU plus thousands of skinned draw calls.
+
+High-scale RTS and action-strategy games solve this with a **3-tier crowd LOD pipeline**:
+
+1. **Near Tier (0-18m, up to 40 hero units)**: Real Blender rigged `SkinnedMesh` + `AnimationMixer` crossfading + terrain foot IK. Full silhouettes, weapon trails, and close-up fidelity.
+2. **Mid Tier (18-75m, up to 1,500 units) via Vertex Animation Textures (VAT)**: Bake every vertex position (and optional normal) of each animation frame (`idle`, `run`, `attack`) into a 2D data texture (`width = vertexCount`, `height = frameCount`). Inside an `InstancedMesh` or `BatchedMesh`, the vertex shader fetches displaced vertex positions from the VAT using `(vertexId, animFrame)` per instance. Zero bones, zero CPU skinning, 1 draw call per species or batch.
+3. **Far Tier (75-250m, up to 5,000 units) via Octahedral Impostors**: Render each creature in headless Blender from a regular grid of hemispherical or full-sphere directions mapped via **octahedral projection** into a single albedo + normal texture atlas. At runtime, each distant unit is a single camera-aligned 2-triangle quad (`5,000 units = 10,000 triangles in 1 draw call`). The shader computes the octahedral UV from the view direction in instance space and blends the nearest atlas cells so units rotate smoothly in 3D from any camera angle.
+
+Compress all impostor atlases and environment textures with **KTX2 + Basis Universal** (`ETC1S` for color, `UASTC` for normals/data) so textures stay GPU-compressed directly in VRAM (75-90% memory savings vs decoded PNGs).
+
+## In code (r188)
+
+```ts
+import * as THREE from 'three';
+import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
+
+// 1. Load GPU-compressed KTX2 octahedral impostor atlas
+export async function loadImpostorAtlas(
+  renderer: THREE.WebGLRenderer,
+  url: string
+): Promise<THREE.CompressedTexture> {
+  const ktx2 = new KTX2Loader()
+    .setTranscoderPath('/vendor/basis/')
+    .detectSupport(renderer);
+
+  const tex = await ktx2.loadAsync(url);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = false;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  ktx2.dispose();
+  return tex;
+}
+
+// 2. Octahedral projection helper (GLSL snippet used in impostor vertex/fragment shader)
+export const OCTAHEDRAL_ENCODE_GLSL = /* glsl */ `
+// Maps unit hemisphere vector (y >= 0) to [0, 1] x [0, 1] grid coordinates
+vec2 hemiOctaEncode(vec3 dir) {
+  vec3 v = dir / (abs(dir.x) + abs(dir.y) + abs(dir.z));
+  vec2 oct = vec2(v.x + v.z, v.x - v.z);
+  return oct * 0.5 + 0.5;
+}
+`;
+
+// 3. Single-draw-call 5,000-unit InstancedMesh impostor pool
+export function createImpostorPool(
+  material: THREE.ShaderMaterial,
+  maxUnits = 5000
+): THREE.InstancedMesh {
+  const quad = new THREE.PlaneGeometry(1, 1);
+  // Per-instance packed data: (animPhase, speciesRow, yaw, scale)
+  const meta = new Float32Array(maxUnits * 4);
+  quad.setAttribute('aUnitMeta', new THREE.InstancedBufferAttribute(meta, 4));
+
+  const mesh = new THREE.InstancedMesh(quad, material, maxUnits);
+  mesh.frustumCulled = false;
+  mesh.count = 0;
+  return mesh;
+}
+```
+
+## Pitfalls
+
+- **Mipmap bleeding between octahedral atlas cells**: Without 2-4 pixels of edge dilation/padding per cell inside the baked atlas, lower mip levels sample neighboring angles or transparent borders and create dark seams around distant silhouettes. Always bake padded cells or clamp UVs inside the active cell inset.
+- **Using lossy `ETC1S` on VAT position textures**: `ETC1S` block artifacts corrupt raw vertex positions into jagged spikes. Store VAT position textures as `RGBA16F` (HalfFloat) or 16-bit PNGs unpacked via bounding-box min/max uniforms, and reserve `ETC1S` for color atlases and `UASTC` for normal maps.
+- **Lighting mismatch between 3D rigs and impostors**: Impostors baked with flat albedo look like cardboard cutouts at dusk or under dynamic torches unless you also bake a **normal atlas** (in tangent/object space) and evaluate your scene's directional sun/moon light + fog inside the impostor fragment shader.
+- **Popping at LOD distance thresholds**: Use a small hysteresis band (for example switch Rig -> VAT at `20m` outward and VAT -> Rig at `17m` inward) plus dithered alpha fade (`interleavedGradientNoise`) over a 2m transition band so units never visibly pop.
+
+## Version notes
+
+- `KTX2Loader` requires copying the `basis_transcoder.js` and `basis_transcoder.wasm` files from `node_modules/three/examples/jsm/libs/basis/` into your public static directory (`setTranscoderPath('/vendor/basis/')`).
+- Headless Blender 5.2.3 LTS supports orthographic camera grid loops over `hemiOctaEncode` angles to output crisp albedo, normal, and alpha masks directly into a sprite sheet ready for `toktx --t2 --genmipmap --encode etc1s`.

@@ -1,0 +1,99 @@
+---
+title: Additive blending alpha and vertex color shader pitfalls
+summary: Avoiding silent zero-alpha invisibility with AdditiveBlending, black sibling meshes under vertexColors, vec4 vColor, and onBeforeCompile uniform collisions.
+three: r188
+verified: 2026-12-28
+sources:
+  - title: three.js r188 WebGLState.js blending equations
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLState.js
+  - title: three.js r188 color_fragment.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/color_fragment.glsl.js
+  - title: three.js r188 color_pars_fragment.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/color_pars_fragment.glsl.js
+  - title: three.js r188 Material.js onBeforeCompile
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+related: [custom-shaders, materials-pbr, particles]
+tags: [shaders, blending, materials, debugging]
+---
+
+## Mental model
+
+Many Three.js shader and material bugs produce **zero console errors, zero WebGL warnings, and passing unit tests** while rendering either invisible effects or solid black geometry. Four recurring traps explain most of these silent failures:
+
+1. **`THREE.AdditiveBlending` multiplies RGB by source alpha**: Under default non-premultiplied `THREE.AdditiveBlending`, Three.js configures WebGL blend factors as `gl.blendFunc(gl.SRC_ALPHA, gl.ONE)`. If a custom `ShaderMaterial` premultiplies its color (`col * intensity`) and sets `gl_FragColor = vec4(col * intensity, 0.0)`, the GPU computes `(col * intensity) * 0.0 + dst = dst`. Every draw call executes cleanly and produces zero visible pixels.
+2. **`material.vertexColors = true` applies to every mesh sharing that material**: Enabling `vertexColors` injects `diffuseColor.rgb *= vColor.rgb` into the fragment shader. Any sibling mesh sharing that material whose `BufferGeometry` lacks a `color` attribute reads `(0, 0, 0)` from the unbound vertex attribute and renders pure black.
+3. **`vColor` is `vec4` when `USE_COLOR_ALPHA` is active**: Modern Three.js glTF exports (such as Blender `BYTE_COLOR` vertex AO) attach 4-component `COLOR_0` attributes (`itemSize === 4`), which defines `USE_COLOR_ALPHA` and declares `varying vec4 vColor`. Custom shader chunks assuming `vec3 vColor` fail GLSL compilation with a type mismatch.
+4. **Multiple `onBeforeCompile` hooks share one GLSL namespace**: If two subsystems (for example a terrain/wetness foundry and a global lighting system) both inject `uniform float uTime;` or `uniform float uWetness;` into the same `MeshStandardMaterial`, GLSL compilation fails with `redefinition`.
+
+## In code (r188)
+
+```ts
+import * as THREE from 'three';
+
+// 1. Additive ShaderMaterial: output alpha = 1.0 when rgb is already intensity-scaled
+const lightningMat = new THREE.ShaderMaterial({
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      float core = exp(-pow(abs(vUv.y - 0.5) * 2.0, 2.0) * 14.0);
+      vec3 col = vec3(0.2, 1.8, 1.4) * core;
+      // CRITICAL: alpha = 1.0 so SRC_ALPHA * col + dst preserves full glow
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+
+// 2. Safe vertexColors enabling across mixed Blender AO + procedural sibling geometries
+function ensureWhiteVertexColor(geo: THREE.BufferGeometry): void {
+  if (geo.attributes.color) return;
+  const pos = geo.attributes.position;
+  if (!pos) return;
+  const colors = new Float32Array(pos.count * 3);
+  colors.fill(1);
+  geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+}
+
+function enableVertexColorsSafely(meshes: THREE.Mesh[]): void {
+  const aoMats = new Set<THREE.MeshStandardMaterial>();
+  for (const m of meshes) {
+    if (m.geometry.attributes.color && m.material instanceof THREE.MeshStandardMaterial) {
+      aoMats.add(m.material);
+    }
+  }
+  for (const mat of aoMats) {
+    mat.vertexColors = true;
+    mat.needsUpdate = true;
+  }
+  for (const m of meshes) {
+    if (m.material instanceof THREE.MeshStandardMaterial && aoMats.has(m.material)) {
+      ensureWhiteVertexColor(m.geometry);
+    }
+  }
+}
+
+// 3. Always swizzle vColor.rgb in custom GLSL chunks and prefix injected uniforms
+// uniform float uMatWetness; // MaterialFoundry prefix
+// uniform float uLightWetness; // LightingSystem prefix
+// vec3 aoTint = vColor.rgb;
+```
+
+## Pitfalls
+
+- **Unit tests pass, GPU draws nothing**: Testing `mesh.visible === true` and `drawRange.count > 0` in Node/Vitest does not execute fragment blending. Always inspect real headless Chromium WebGL screenshots for additive VFX (lightning, slash ribbons, volumetric beams).
+- **Black procedural limbs next to shaded Blender torsos**: Common when swapping a Blender torso (which carries `COLOR_0`) onto an articulated rig whose procedural arms/legs share the same `primary` material. Backfill white `(1, 1, 1)` vertex colors on every sibling geometry sharing an AO-enabled material.
+- **`onBeforeCompile` overwriting a prior hook**: Assigning `mat.onBeforeCompile = fn` replaces any earlier hook. Chain callbacks (`const prev = mat.onBeforeCompile; mat.onBeforeCompile = (shader, r) => { prev(shader, r); ... }`) and provide a unique `customProgramCacheKey()` when patching materials from multiple systems.
+
+## Version notes
+
+- In Three.js r188, `vColor` is `vec4` whenever any geometry uses 4-channel vertex colors (`COLOR_0` RGBA from glTF); reading `vColor.rgb` works uniformly for both `vec3` and `vec4` declarations.
+- `renderer.info.render.calls` still increments for invisible zero-alpha additive draws, making pixel inspection essential to catch blending bugs.

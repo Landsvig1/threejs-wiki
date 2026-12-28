@@ -1,0 +1,85 @@
+---
+title: Packaging Three.js games for Steam with Electron and local AI
+summary: Shipping a Vite + Three.js game to Steam via Electron with deterministic WebGL2/WebGPU flags, atomic Steam Cloud saves, and a CPU-only local LLM sidecar.
+three: r188
+verified: 2026-12-28
+sources:
+  - title: Electron BrowserWindow and commandLine API
+    url: https://www.electronjs.org/docs/latest/api/command-line-switches
+  - title: Electron contextBridge security documentation
+    url: https://www.electronjs.org/docs/latest/api/context-bridge
+  - title: Vite base public path documentation
+    url: https://vite.dev/config/shared-options.html#base
+  - title: llama.cpp server documentation
+    url: https://github.com/ggml-org/llama.cpp/tree/master/tools/server
+related: [renderer-setup, disposal-and-memory, using-existing-assets]
+tags: [electron, steam, desktop, vite, ai]
+---
+
+## Mental model
+
+You can ship the exact same Vite + Three.js codebase as both a zero-friction browser demo (for playtests and Steam wishlist funnels) and a commercial Steam desktop game by wrapping it in **Electron**.
+
+Prefer **Electron over Tauri** for heavy 3D WebGL2/WebGPU games: Tauri delegates rendering to OS system WebViews (WebKit on macOS, WebView2 on Windows, WebKitGTK on Linux/Steam Deck), leading to inconsistent WebGL/WebGPU shader behavior and broken Steam Overlay hooks. Electron ships one deterministic Chromium + ANGLE runtime across Windows, macOS, and SteamOS.
+
+Desktop packaging unlocks three capabilities browsers cannot match:
+1. **Large local asset budgets**: Ship hundreds of megabytes of high-poly Blender GLBs, KTX2 atlases, and lossless audio stems off local disk with instant load times.
+2. **Atomic native saves (`app.getPath('userData')`)**: Write save files atomically (`write temp -> rename`) so Steam Auto-Cloud syncs progress reliably without `localStorage` eviction risk.
+3. **CPU-only local LLM sidecar (`llama-server`)**: Run a small quantized GGUF model (0.5B-4B Q4) on half the player's CPU cores (`-ngl 0`) over `127.0.0.1` with GBNF grammar-constrained JSON output. Keeping GPU offload disabled (`-ngl 0`) prevents VRAM contention and frame drops in Three.js while avoiding per-player cloud API fees.
+
+## In code (r188)
+
+```js
+// 1. vite.config.ts: relative base path so dist/index.html loads over file:// in Electron
+export default {
+  base: './',
+};
+
+// 2. electron/main.cjs: deterministic GPU flags + atomic Steam Cloud save IPC
+const fs = require('node:fs');
+const path = require('node:path');
+const { app, BrowserWindow, ipcMain } = require('electron');
+
+app.commandLine.appendSwitch('ignore-gpu-blocklist');
+app.commandLine.appendSwitch('enable-webgl');
+app.commandLine.appendSwitch('enable-unsafe-webgpu');
+
+function getSavePath() {
+  return path.join(app.getPath('userData'), 'save_v1.json');
+}
+
+ipcMain.handle('game:save-load', () => {
+  const file = getSavePath();
+  return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+});
+
+ipcMain.handle('game:save-write', (_evt, json) => {
+  const file = getSavePath();
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, String(json), 'utf8');
+  fs.renameSync(tmp, file);
+  return { ok: true };
+});
+
+// 3. Spawning llama-server strictly on CPU cores so Three.js owns 100% of GPU VRAM
+// spawn(llamaBin, [
+//   '-m', modelPath,
+//   '-ngl', '0',
+//   '-t', String(Math.max(2, Math.floor(os.cpus().length / 2))),
+//   '--host', '127.0.0.1',
+//   '--port', '8088',
+//   '-c', '2048',
+// ]);
+```
+
+## Pitfalls
+
+- **Blank white screen in packaged Electron (`base: '/'`)**: Vite defaults to `base: '/'`, which breaks `<script src="/assets/...">` and `/models/...` fetches when Electron loads `dist/index.html` via `loadFile()`. Set `base: './'` in `vite.config.ts` and resolve public asset URLs relative to `./`.
+- **Orphaned sidecar processes on crash or quit**: Always stop child processes (`SIGTERM` followed by a `SIGKILL` grace timer) inside Electron's `before-quit` hook so `llama-server` never remains resident holding port `8088` after the player closes the game.
+- **Degenerate JSON from tiny 0.5B-1.5B local models**: GBNF grammars guarantee valid JSON syntax, not semantic quality. Include 1-2 short few-shot examples in the prompt and validate semantic output length/fields in TypeScript before surfacing text to the HUD, falling back to deterministic lines on failure.
+- **Probing localhost ports in browser builds**: Never call `fetch('http://127.0.0.1:8088')` when running in a web browser, or every player sees red `ERR_CONNECTION_REFUSED` console errors. Gate sidecar IPC strictly behind `window.ossuaryDesktop?.isDesktop` exposed by `preload.cjs`.
+
+## Version notes
+
+- Tested with Electron 45.x, Vite 6.x, Three.js r188, and `llama.cpp` 1.2.0 (`qwen2.5-0.5b-instruct-q4_k_m.gguf` returns GBNF-constrained JSON orders in 375-400 ms on 5 CPU threads with 0 GPU VRAM usage).
+- For Steamworks features (Achievements, Cloud, P2P Networking, Overlay), wire `steamworks.js` in the Electron main process behind the same `contextBridge` preload boundary so browser builds stay dependency-free.

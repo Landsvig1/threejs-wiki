@@ -1,0 +1,73 @@
+---
+title: Preserving named sub-meshes with gltf-transform Meshopt compression
+summary: Why gltf-transform optimize collapses modular Blender kitbash GLBs into one mesh, and how meshopt preserves named nodes and Cycles vertex AO.
+three: r188
+blender: 5.2.3
+verified: 2026-12-28
+sources:
+  - title: glTF-Transform CLI optimize and meshopt documentation
+    url: https://gltf-transform.dev/cli
+  - title: three.js r188 GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: Blender 5.2 glTF 2.0 exporter API
+    url: https://docs.blender.org/api/5.2/bpy.ops.export_scene.html
+related: [meshopt-quantization-and-geometry-extraction, blender-cycles-vertex-ao-and-batched-army-lod, gltf-export-from-blender]
+tags: [gltf, meshopt, blender, pipeline, assets]
+---
+
+## Mental model
+
+Modular character and prop libraries exported from Blender pack dozens of named parts (`Hero_Necro_Torso`, `Jeff_Halberd`, `Jeff_Lantern`, `Skel_Head`) into a single GLB so the runtime downloads one HTTP asset and extracts geometries by node name via `scene.getObjectByName(name)`.
+
+Running `@gltf-transform/cli optimize --compress meshopt` on a modular library runs `palette` and `join` by default:
+1. `palette` collapses distinct solid-color Principled BSDF materials into a single shared `PaletteMaterial001` texture atlas.
+2. `join` then sees every root mesh shares `PaletteMaterial001` and merges all 44 separate named objects into a single giant mesh named after the first alphabetical node (`Dragon_Head_Mesh`).
+
+Every subsequent `scene.getObjectByName('Jeff_Torso')` call in Three.js returns `undefined` and silently falls back to primitives or fails to render.
+
+## In code (r188)
+
+### 1. Compress modular named GLBs without merging nodes
+
+Use the dedicated `meshopt` subcommand (or disable `join`, `palette`, and `flatten` on `optimize`) and always assert expected node names with `inspect` after compression:
+
+```bash
+# Export 44 named meshes with Cycles COLOR_0 vertex AO from Blender 5.2.3
+blender --background --factory-startup --python-exit-code 1 --python scripts/blender/forge_creatures_kit.py
+
+# Compress with EXT_meshopt_compression + KHR_mesh_quantization while keeping all 44 named meshes intact
+npx @gltf-transform/cli meshopt public/models/creatures/hero_bestiary.glb public/models/creatures/hero_bestiary.opt.glb --level medium
+mv public/models/creatures/hero_bestiary.opt.glb public/models/creatures/hero_bestiary.glb
+
+# Validate structure and verify named nodes survived
+npx @gltf-transform/cli validate public/models/creatures/hero_bestiary.glb
+npx @gltf-transform/cli inspect public/models/creatures/hero_bestiary.glb | grep -E "Jeff_|Hero_Necro_|Skel_"
+```
+
+### 2. Runtime extraction with Meshopt + quantization dequantization
+
+```ts
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+
+const loader = new GLTFLoader();
+loader.setMeshoptDecoder(MeshoptDecoder);
+
+const gltf = await loader.loadAsync('/models/creatures/hero_bestiary.glb');
+const jeffHalberdNode = gltf.scene.getObjectByName('Jeff_Halberd');
+if (!jeffHalberdNode) {
+  throw new Error('Modular GLB node names were stripped during optimization');
+}
+```
+
+## Pitfalls
+
+- **`@gltf-transform/cli optimize` breaks named asset libraries**: Even when meshes have different Blender materials, the default `palette` step unifies solid materials and allows `join` to merge unrelated characters into one primitive. Always run `inspect` after `optimize` or use the `meshopt` subcommand directly for kitbash/part-library GLBs.
+- **Forgetting to dequantize after `meshopt`**: Both `optimize --compress meshopt` and `meshopt` enable `KHR_mesh_quantization` (`POSITION:i16_norm`, `NORMAL:i16_norm`, `COLOR_0:u8_norm`). Always dequantize to `Float32BufferAttribute` before calling `geometry.rotateX()` or `geometry.applyMatrix4()` in Three.js r188.
+- **Missing `COLOR_0` fallback on procedural sibling limbs**: When a Blender hero torso carries Cycles `COLOR_0` vertex AO and shares a `MeshStandardMaterial` (`vertexColors = true`) with procedural limbs or weapons, backfill a white `(1, 1, 1)` `color` attribute on any sibling geometry that lacks `COLOR_0`, or those limbs render pitch black.
+
+## Version notes
+
+- Verified on `@gltf-transform/cli` v4.5.1, Blender 5.2.3 LTS (`export_vertex_color='ACTIVE'`, `export_yup=True`), and Three.js r188 (`GLTFLoader` + `MeshoptDecoder`).
+- `hero_bestiary.glb` compressed from 1.79 MB raw Blender GLB to 830 KB with all 44 named meshes and `COLOR_0:u8_norm` preserved (0 validator errors/warnings).

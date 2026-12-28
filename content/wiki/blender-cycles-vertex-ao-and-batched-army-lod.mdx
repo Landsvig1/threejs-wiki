@@ -1,0 +1,128 @@
+---
+title: Blender Cycles vertex AO and BatchedMesh army LOD
+summary: Baking Cycles raytraced Ambient Occlusion into glTF COLOR_0 in headless Blender 5.2.3 and collapsing mid/far multi-species armies into 1 BatchedMesh draw call.
+three: r188
+blender: 5.2.3
+verified: 2026-12-28
+sources:
+  - title: three.js r188 BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/BatchedMesh.js
+  - title: Blender 5.2 glTF 2.0 exporter API (export_scene.gltf)
+    url: https://docs.blender.org/api/5.2/bpy.ops.export_scene.html
+  - title: Blender 5.2 Cycles baking documentation
+    url: https://docs.blender.org/manual/en/5.2/render/cycles/baking.html
+related: [baked-lighting-pipeline, draw-calls-and-instancing, blender-headless-scripting, gltf-export-from-blender]
+tags: [blender, cycles, ao, batchedmesh, lod, performance]
+---
+
+## Mental model
+
+Two bottlenecks dominate real-time 3D games with dozens or hundreds of distinct creature species:
+
+1. **Flat crevice shading on sculpted creatures without per-species UV atlases**: Unwrapping and storing separate 1024x1024 AO textures for 12+ creatures explodes texture bindings and VRAM. Instead, Blender 5.2.3 Cycles can bake raytraced Ambient Occlusion directly into per-corner vertex colors (`domain='CORNER'`, `type='BYTE_COLOR'`). Exporting with `export_vertex_color='ACTIVE'` embeds crevice occlusion straight into `COLOR_0` inside the GLB at zero extra texture binds.
+2. **Draw call explosion from articulated multi-mesh rigs**: An articulated creature with 10-14 child meshes (torso, head, limbs, weapons, wings) rendered across 3 CSM shadow cascades, 1 planar reflection pass, and 1 main pass consumes 50-70 draw calls *per unit*. Keep full articulated rigs only for nearby hero units (`<= 26-30m`) and collapse all mid/far units across all 12 species into a single pre-allocated `THREE.BatchedMesh` (1 draw call per pass for every distant species combined).
+
+## In code (r188)
+
+### 1. Headless Blender 5.2.3 Cycles Vertex AO Bake
+
+```python
+import bpy
+
+# Bake AO onto isolated meshes (space creatures >= 12m apart so neighbors do not shadow each other)
+scene = bpy.context.scene
+scene.render.engine = 'CYCLES'
+scene.cycles.device = 'CPU'
+scene.cycles.samples = 16
+scene.cycles.bake_type = 'AO'
+scene.render.bake.target = 'VERTEX_COLORS'
+
+for obj in mesh_objects:
+    mesh = obj.data
+    col_attr = mesh.color_attributes.get('AO') or mesh.color_attributes.new(
+        name='AO', type='BYTE_COLOR', domain='CORNER'
+    )
+    mesh.color_attributes.active_color = col_attr
+    mesh.color_attributes.render_color_index = mesh.color_attributes.find('AO')
+
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.bake(type='AO')
+
+    # Remap raw AO [0..1] into a dark-fantasy floor [0.42..1.0] so crevices never crush to pure black
+    for loop_color in col_attr.data:
+        raw = loop_color.color[0]
+        v = 0.42 + 0.58 * (raw ** 0.85)
+        loop_color.color = (v, v, v, 1.0)
+
+bpy.ops.export_scene.gltf(
+    filepath='hero_bestiary.glb',
+    export_format='GLB',
+    export_yup=True,
+    export_vertex_color='ACTIVE',
+)
+```
+
+### 2. Zero-Allocation Multi-Species `THREE.BatchedMesh` Army LOD
+
+```ts
+import * as THREE from 'three';
+
+const MAX_UNITS = 140;
+const mat = new THREE.MeshStandardMaterial({
+  color: 0xffffff, // Keep white so setColorAt() tints cleanly
+  roughness: 0.72,
+  metalness: 0.14,
+});
+
+// Pre-compute exact vertex & index budgets across all normalized Float32 indexed silhouettes
+const batch = new THREE.BatchedMesh(MAX_UNITS, totalVerts, totalIndices, mat);
+batch.frustumCulled = false;
+batch.perObjectFrustumCulled = true;
+
+const geoIds: Record<string, number> = {};
+for (const [species, geo] of speciesSilhouettes) {
+  geoIds[species] = batch.addGeometry(geo);
+  geo.dispose();
+}
+
+// Pre-allocate all instance slots hidden so runtime frames allocate zero objects
+for (let i = 0; i < MAX_UNITS; i++) {
+  const id = batch.addInstance(geoIds.skeleton);
+  batch.setVisibleAt(id, false);
+}
+
+// Per-frame handoff: update active slots and hide unused trailing slots
+let cursor = 0;
+let prevActive = 0;
+
+function pushBatchedUnit(species: string, matrix: THREE.Matrix4, color: THREE.Color): void {
+  if (cursor >= MAX_UNITS) return;
+  const id = cursor++;
+  batch.setGeometryIdAt(id, geoIds[species]);
+  batch.setMatrixAt(id, matrix);
+  batch.setColorAt(id, color);
+  batch.setVisibleAt(id, true);
+}
+
+function endFrame(): void {
+  for (let i = cursor; i < prevActive; i++) {
+    batch.setVisibleAt(i, false);
+  }
+  prevActive = cursor;
+  cursor = 0;
+}
+```
+
+## Pitfalls
+
+- **Blender 5.2 deprecated parameters**: Never pass `export_colors=True` (removed in favor of `export_vertex_color='ACTIVE'`) and never assign `mat.use_nodes = True` (deprecated in Blender 5.x).
+- **Double-scaling batched LOD silhouettes**: If your full creature rigs are authored directly in world meters (`root.scale === 1`) and your `BatchedMesh` silhouettes match those world meters 1:1, pass `scale = 1.0` to `setMatrixAt()`. Multiplying again by a metadata `def.scale` makes giant creatures 2x too tall when transitioning across the LOD ring.
+- **Neighbor shadowing during Cycles AO bake**: If all bestiary creatures sit at the world origin `(0, 0, 0)` while baking AO, overlapping meshes cast pitch-black occlusion onto each other. Temporarily lay them out on a wide grid (for example 14m spacing) during baking, then restore local pivots before exporting.
+- **Zero-scale matrix `decompose()` check in r188 tests**: When hiding `InstancedMesh` entries via a zero-scale matrix (`makeScale(0, 0, 0)`), inspect `matrix.elements[0/5/10]` directly rather than calling `matrix.decompose()`, which guards degenerate zero determinants.
+
+## Version notes
+
+- Verified on Three.js r188 (`BatchedMesh.setGeometryIdAt`, `setMatrixAt`, `setColorAt`, `setVisibleAt`, `perObjectFrustumCulled`) and Blender 5.2.3 LTS (`--factory-startup --python-exit-code 1`).
+- Skip per-bone CPU animation (`updateRigAnimation`) whenever a unit is off-rig (`!rig.root.visible`) to save both CPU bone transforms and GPU draw calls simultaneously.

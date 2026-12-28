@@ -1,0 +1,88 @@
+---
+title: WebGPU, TSL, and GPU compute rendering
+summary: Moving from WebGL2 GLSL patching to Three.js WebGPURenderer, TSL node shaders, StorageBufferAttribute, and compute-driven indirect draws.
+three: r188
+verified: 2026-12-28
+sources:
+  - title: three.js r188 WebGPURenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgpu/WebGPURenderer.js
+  - title: three.js r188 TSL entry point
+    url: https://github.com/mrdoob/three.js/blob/r188/src/Three.TSL.js
+  - title: three.js r188 IndirectStorageBufferAttribute.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/common/IndirectStorageBufferAttribute.js
+  - title: three.js WebGPU examples
+    url: https://threejs.org/examples/?q=webgpu
+related: [renderer-setup, custom-shaders, draw-calls-and-instancing, particles]
+tags: [webgpu, tsl, compute, performance]
+---
+
+## Mental model
+
+In classic WebGL2 (`WebGLRenderer`), custom rendering effects require patching internal GLSL chunks via `material.onBeforeCompile`, and CPU loops update particle positions, boids steering, and frustum culling every frame before uploading buffers across the PCIe bus.
+
+Three.js `WebGPURenderer` paired with **TSL (Three.js Shading Language)** replaces both bottlenecks:
+
+1. **Node-based cross-backend shaders (`three/tsl`)**: Write shader math once in typed JavaScript/TypeScript functions (`Fn(...)`). Three.js compiles the same graph to native WGSL on WebGPU and falls back automatically to GLSL on WebGL2 devices without string replacement or uniform name collisions.
+2. **GPU Compute Shaders (`renderer.computeAsync`)**: Store simulation state (transforms, velocities, lifetimes, bounding spheres) in `StorageBufferAttribute` buffers that stay resident in VRAM. A compute pass runs across thousands of GPU threads in parallel with zero CPU iteration overhead.
+3. **GPU-Driven Indirect Draws (`IndirectStorageBufferAttribute`)**: A compute kernel performs frustum and Hi-Z occlusion tests per instance, atomically packs visible indices, and writes draw arguments straight into an indirect buffer executed by the GPU without a CPU readback.
+
+## In code (r188)
+
+```ts
+import * as THREE from 'three/webgpu';
+import { Fn, instanceIndex, storage, uniform, float, vec3 } from 'three/tsl';
+
+// 1. Async WebGPURenderer initialization (auto-falls back to WebGL2 backend if unavailable)
+const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance' });
+renderer.setSize(window.innerWidth, window.innerHeight);
+await renderer.init();
+
+// 2. GPU-resident storage buffer for 10,000 animated particles or crowd agents
+const COUNT = 10000;
+const posArray = new Float32Array(COUNT * 4);
+const velArray = new Float32Array(COUNT * 4);
+
+const posAttr = new THREE.StorageBufferAttribute(posArray, 4);
+const velAttr = new THREE.StorageBufferAttribute(velArray, 4);
+const posStorage = storage(posAttr, 'vec4', COUNT);
+const velStorage = storage(velAttr, 'vec4', COUNT);
+const uDt = uniform(0.016);
+
+// 3. TSL Compute kernel: integrate positions entirely on GPU
+const stepCompute = Fn(() => {
+  const idx = instanceIndex;
+  const p = posStorage.element(idx).toVar();
+  const v = velStorage.element(idx);
+  p.xyz.addAssign(v.xyz.mul(uDt));
+  posStorage.element(idx).assign(p);
+})().compute(COUNT);
+
+// 4. Node material reading the GPU storage buffer directly in the vertex stage
+const mat = new THREE.MeshStandardNodeMaterial({ color: 0x2ef7b5, roughness: 0.65 });
+mat.positionNode = Fn(() => {
+  const agent = posStorage.element(instanceIndex);
+  return THREE.positionLocal.add(vec3(agent.x, agent.y, agent.z));
+})();
+
+const mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.25, 0), mat, COUNT);
+mesh.frustumCulled = false;
+
+// 5. Frame loop
+async function frame(dt: number) {
+  uDt.value = Math.min(dt, 0.05);
+  await renderer.computeAsync(stepCompute);
+  renderer.render(scene, camera);
+}
+```
+
+## Pitfalls
+
+- **Forgetting `await renderer.init()`**: Calling `renderer.render()` or `renderer.computeAsync()` before `await renderer.init()` resolves throws or produces a blank canvas because GPU adapter and device creation are asynchronous.
+- **Mixing `three` and `three/webgpu` imports carelessly**: Always import `WebGPURenderer`, `StorageBufferAttribute`, and `*NodeMaterial` from `three/webgpu`, and node helpers from `three/tsl`. Legacy `onBeforeCompile` GLSL hooks do not execute on WebGPU `NodeMaterial` pipelines.
+- **Per-frame CPU readbacks stall the pipeline**: Never call `getArrayBufferAsync()` inside the render loop to inspect compute output. Keep culling, matrix composition, and indirect draw counts purely GPU-side, or run game logic in a CPU SoA/WASM worker and upload only compact `vec4` instance poses.
+- **16-byte struct alignment in WGSL storage buffers**: Pack GPU buffers as `vec4` (`itemSize = 4`, 16 bytes) rather than `vec3` (`itemSize = 3`, 12 bytes) to avoid WebGPU `std430` stride padding mismatches between CPU `Float32Array` indices and WGSL reads.
+
+## Version notes
+
+- `three/webgpu` and `three/tsl` are standard first-class entry points in r188 (`package.json` exports map).
+- In Electron desktop builds, pass `app.commandLine.appendSwitch('enable-unsafe-webgpu')` and `ignore-gpu-blocklist` in the main process to ensure WebGPU adapters initialize consistently across macOS Metal, Windows DX12, and Linux Vulkan.
