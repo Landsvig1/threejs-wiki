@@ -1,0 +1,90 @@
+---
+title: Blender 5.2 PBR ORM texture baking, skinning traps, and Three.js r188 turntable inspection
+summary: Bake metallic-safe albedo, tangent normals, and shared glTF ORM maps onto 1-draw-call rigged heroes in Blender 5.2.3 without losing BMesh skin weights.
+three: r188
+blender: 5.2.3
+verified: 2026-12-29
+sources:
+  - title: Blender 5.2 glTF 2.0 Exporter Documentation (Occlusion ORM Node Group)
+    url: https://docs.blender.org/manual/en/5.2/addons/import_export/scene_gltf2.html
+  - title: Blender 5.2 Cycles Baking API
+    url: https://docs.blender.org/api/5.2/bpy.ops.object.html#bpy.ops.object.bake
+  - title: three.js r188 MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshStandardMaterial.js
+related: [blender-5-skinned-armatures-nla-gltf, gltf-export-from-blender, gltf-transform-meshopt-preserving-named-libraries]
+tags: [blender, pbr, baking, gltf, orm, skinned-mesh, turntable]
+---
+
+## Mental model
+
+Procedural multi-material characters in Blender split into one glTF primitive (and one WebGL2 draw call) per material zone. Baking all procedural Cycles shaders (cloth weave, hammered iron, tarnished gold, leather, bone, skin, pinpoint emissives) onto a single non-overlapping UV atlas collapses an entire 22-bone rigged hero into **1 SkinnedMesh draw call** with real `baseColorTexture`, `normalTexture`, shared `ORM` (`occlusionTexture` + `metallicRoughnessTexture`), and `emissiveTexture`.
+
+In headless Cycles, however, naive `DIFFUSE` baking blackens metals, calling `vertex_groups.clear()` silently destroys BMesh deform weights before glTF export, and raw linear AO renders washed out in a Three.js sRGB turntable without gamma correction.
+
+## In code (r188)
+
+### 1. Emit-pass metallic-safe PBR baking & shared ORM packing in Blender 5.2.3
+
+Route each Principled BSDF input (`Base Color`, `Roughness`, `Metallic`, and `ShaderNodeAmbientOcclusion` for distance-bounded AO) into a temporary `ShaderNodeEmission` node and bake `type='EMIT'` so metallic surfaces retain exact albedo, then pack `R=AO`, `G=Roughness`, `B=Metallic` into one linear PNG wired through Blender's `glTF Material Output` node group:
+
+```python
+# Create Blender 5.2 glTF 2.0 Occlusion node group (uses node_tree.interface)
+ng = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+
+# Wire single packed ORM texture into Roughness (G), Metallic (B), and Occlusion (R)
+tex_orm = nt.nodes.new("ShaderNodeTexImage")
+tex_orm.image = img_orm  # Non-Color linear PNG: R=AO, G=Roughness, B=Metallic
+sep = nt.nodes.new("ShaderNodeSeparateColor")
+nt.links.new(tex_orm.outputs["Color"], sep.inputs["Color"])
+nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+gltf_out = nt.nodes.new("ShaderNodeGroup")
+gltf_out.node_tree = ng
+nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+```
+
+### 2. Three.js r188 skinned Normal and AO inspection shaders
+
+`MeshNormalMaterial` with `normalMap` and `MeshBasicMaterial` with `onBeforeCompile` both inherit Three.js r188's `#include <skinning_vertex>` path automatically, so turntable debug toggles deform seamlessly with live `AnimationMixer` playback:
+
+```ts
+import * as THREE from 'three';
+
+const normalInspectMat = new THREE.MeshNormalMaterial({
+  normalMap: origStandardMat.normalMap ?? null,
+  normalScale: origStandardMat.normalScale.clone(),
+});
+
+const aoInspectMat = new THREE.MeshBasicMaterial({
+  color: 0xffffff,
+  map: origStandardMat.aoMap ?? null,
+});
+aoInspectMat.onBeforeCompile = (shader) => {
+  shader.fragmentShader = shader.fragmentShader.replace(
+    '#include <map_fragment>',
+    `#ifdef USE_MAP
+      vec4 sampledAo = texture2D( map, vMapUv );
+      float aoVis = pow( clamp( sampledAo.r, 0.0, 1.0 ), 2.2 );
+      diffuseColor.rgb = vec3( aoVis );
+    #endif`
+  );
+};
+aoInspectMat.customProgramCacheKey = () => 'turntable-ao-r-channel';
+```
+
+## Pitfalls
+
+- **`vertex_groups.clear()` destroys BMesh deform weights**: When bone weights are written via `bm.verts.layers.deform.new("Deform")` and converted with `bm.to_mesh(mesh)`, calling `mesh_obj.vertex_groups.clear()` on the newly created object triggers `BKE_object_defgroup_remove_all()`, wiping the mesh's `CD_MDEFORMVERT` customdata layer even when `len(vertex_groups) == 0`. Blender's glTF exporter then emits `WARNING: <obj> has no skin` and outputs `skins: []`. Only call `mesh_obj.vertex_groups.new(...)` directly on fresh objects and assert `len(gltf_json["skins"]) >= 1` after export.
+- **Cycles `DIFFUSE` bake returns black on metals**: `bpy.ops.object.bake(type='DIFFUSE', pass_filter={'COLOR'})` outputs `BaseColor * (1 - Metallic)`, turning metallic gold, iron, and brass black in `albedo.png`. Always bake `Base Color`, `Roughness`, and `Metallic` through temporary `ShaderNodeEmission` links with `type='EMIT'`.
+- **Never use `img.save_render()` for PBR textures**: `save_render()` applies the scene's AgX/Filmic view transform, corrupting tangent-space normal vectors and linear ORM channels. Set `img.colorspace_settings.name` (`'sRGB'` for albedo/emissive, `'Non-Color'` for normal/ORM/AO) and call `img.save()`.
+- **Linear AO looks washed out under ACES + sRGB**: A `Non-Color` ORM red channel sampled into `MeshBasicMaterial` displays linear `[0.5..0.9]` values bright near white after sRGB encoding. Apply `pow(ao, 2.2)` in the AO inspection debug shader so baked crevice contrast matches visual perception.
+- **Single-atlas `emissiveMap` faction tinting trap**: When collapsing a multi-material hero onto 1 unified PBR material (`map` + `emissiveMap`), checking `emissiveIntensity > 0.05` treats the entire character material as an emissive prop and washes the whole body neon green on undead conversion. Always branch on `Boolean(mat.emissiveMap)`: modulate `mat.color` to desaturated corpse-slate (`0x8c949e`), raise `roughness` (`>= 0.94`), dull `metalness` (`* 0.55`), and shift ONLY `mat.emissive` to cold emerald (`0x45dba8`) so black pixels in `emissiveMap` stay matte while pinpoint eyes, lantern flames, and visors glow cleanly.
+- **Three.js r188 `GLTFLoader` embedded PNG decoding in Node/Vitest**: Parsing GLBs that embed PNG textures in Node fails with `ReferenceError: self is not defined` inside `GLTFParser.loadImageSource` (unlike vertex-color-only GLBs). Stub `globalThis.self = globalThis` and `globalThis.createImageBitmap` inside a `try/finally` block in Node unit tests to validate full embedded-texture PBR GLBs headlessly.
+
+## Version notes
+
+- Verified on Blender 5.2.3 LTS, `@gltf-transform/cli` v4.5.1, and Three.js r188 (`PCFShadowMap`, `RoomEnvironment` + `PMREMGenerator`, `GLTFLoader` + `MeshoptDecoder`).
+- Measured on all 5 isolated Track D hero GLBs (`public/models/heroes/{necromancer,jeff,skeleton,orc,dark_paladin}.glb`): 1 `SkinnedMesh` draw call each, 22 bones, 5 NLA clips, 1024x1024 Albedo/Normal/ORM/Emissive maps, 0 `@gltf-transform/cli validate` errors.
+- Live WebGL2 runtime impact after wiring all 5 heroes into `CombatSystem`: GP-01 Malrik boss draw calls dropped from 333 to 228 (-32%), GP-02 Cairn Tactical dropped from 302 to 214 @ 71 FPS (-29%), and FPS mode dropped from 270 to 207 @ 60 FPS.

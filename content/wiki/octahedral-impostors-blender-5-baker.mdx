@@ -1,0 +1,78 @@
+---
+title: Baking hemispherical octahedral impostor atlases in Blender 5.2
+summary: Bake 896 Cycles octahedral impostor views for 14 species in 23s using a 64-instance ortho grid, KHR_mesh_quantization baking, and raw Y-up normal passes.
+three: r188
+blender: 5.2.3
+verified: 2026-12-28
+sources:
+  - title: three.js r188 InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+  - title: Blender 5.2 ShaderNodeVectorTransform documentation
+    url: https://docs.blender.org/api/5.2/bpy.types.ShaderNodeVectorTransform.html
+  - title: Khronos KHR_mesh_quantization specification
+    url: https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_mesh_quantization
+related: [octahedral-impostors-and-vat, meshopt-quantization-and-geometry-extraction, gltf-transform-meshopt-preserving-named-libraries]
+tags: [blender, impostors, lod, performance, shaders]
+---
+
+## Mental model
+
+Rendering 5,000 animated fantasy units in Three.js r188 drops to **1 single draw call** and **10,000 triangles** when distant units use a **hemispherical octahedral impostor atlas** (albedo + Cycles vertex AO + object-space normal map).
+
+Two architectural tricks make the Blender bake pipeline fast and artifact-free:
+1. **Batch all 64 angles into one render per species**: Instead of calling `bpy.ops.render.render()` 64 times per creature, spawn 64 linked instances of the creature arranged in an `8x8` orthographic grid, each rotated by the exact hemispherical octahedral view matrix for cell `(ix, iy)`. One `512x512` Cycles emission pass bakes all 64 angles in ~1 second (14 species / 896 views in 23 seconds total).
+2. **Recover unrotated Three.js Y-up object-space normals**: On the normal pass, pipe `Geometry.Normal` through `ShaderNodeVectorTransform (Normal, World -> Object)` so every rotated instance outputs its unrotated local normal, then swizzle Blender Z-up `(bx, by, bz)` to Three.js Y-up `(bx, bz, -by)` packed into `[0, 1]`.
+
+## In code (r188 + Blender 5.2.3)
+
+### 1. Bake glTF node transforms before cloning quantized parts in Blender
+
+```python
+src = library[part_name]
+mesh = src.data.copy()
+# Mandatory when importing KHR_mesh_quantization / Meshopt GLBs:
+# vertex coords are normalized to [-1, 1] and real scale lives on src.matrix_world.
+mesh.transform(src.matrix_world)
+mesh.update()
+```
+
+### 2. Preserve raw linear channels when reading normal passes in Blender
+
+```python
+scene.view_settings.view_transform = "Raw"
+scene.cycles.samples = 1
+scene.cycles.pixel_filter_type = "BOX"
+scene.cycles.filter_width = 0.01
+bpy.ops.render.render(write_still=True)
+
+img = bpy.data.images.load(tmp_path, check_existing=False)
+img.colorspace_settings.name = "Non-Color"  # Prevents sRGB gamma skew on normals
+arr = np.array(img.pixels[:], dtype=np.float32).reshape((h, w, 4))[::-1]
+```
+
+### 3. Sharpen silhouette weights while blending normals smoothly in GLSL
+
+```glsl
+// Keep thin weapons and wings sharp between cells while lighting interpolates smoothly
+vec3 sharpW = pow(max(vWeights, vec3(0.0)), vec3(2.8));
+sharpW /= max(1e-4, sharpW.x + sharpW.y + sharpW.z);
+
+float alpha = a0.a * sharpW.x + a1.a * sharpW.y + a2.a * sharpW.z;
+if (alpha < uAlphaCutoff) discard;
+
+float nw0 = a0.a * vWeights.x;
+float nw1 = a1.a * vWeights.y;
+float nw2 = a2.a * vWeights.z;
+vec3 nObj = normalize(((n0 * nw0 + n1 * nw1 + n2 * nw2) / max(1e-4, nw0 + nw1 + nw2)) * 2.0 - 1.0);
+```
+
+## Pitfalls
+
+- **Bobblehead / wrong-scale parts when cloning from a Meshopt GLB**: `KHR_mesh_quantization` normalizes every mesh into `[-1, 1]` and moves the real world scale onto the glTF node transform. Always call `mesh.transform(src.matrix_world)` right after `src.data.copy()` in Blender.
+- **Gamma-bent normal maps**: `bpy.data.images.load()` defaults 8-bit PNGs to `sRGB`, curving `(0.5, 0.5, 1.0)` normals to `(0.214, 0.214, 1.0)`. Always set `img.colorspace_settings.name = "Non-Color"` before reading `img.pixels` and before saving.
+- **Black edge halos and zero normals at silhouette borders**: Dilate opaque RGB pixels 4-6 pixels outward into transparent pixels independently inside each `64x64` cell before assembling the mega-atlas, and clamp shader cell UVs by `0.5 / cellPx` with `texture.flipY = false`.
+
+## Version notes
+
+- Verified on Blender 5.2.3 LTS (Cycles CPU, `max_bounces = 0`) and Three.js r188 (`WebGLRenderer`, headless Chromium WebGL2).
+- 5,000 animated units (14 species in one `2048x2048` atlas) verified at 60.0 FPS locked, 2 total draw calls (1 ground + 1 `InstancedMesh`), 10,002 triangles, 0.2-0.4 ms router CPU time, and 0.6-0.7 ms GPU buffer pack time.

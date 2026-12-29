@@ -1,0 +1,126 @@
+---
+title: Voice-reactive local LLM boss architecture with CPU-only llama.cpp and whisper.cpp sidecars
+summary: Drive a Three.js boss with a deterministic 60 Hz body alongside CPU-only GBNF llama.cpp and opt-in Push-to-Talk whisper.cpp sidecars with zero VRAM impact.
+three: r188
+verified: 2026-12-29
+sources:
+  - title: llama.cpp HTTP server & GBNF grammars
+    url: https://github.com/ggml-org/llama.cpp/tree/master/tools/server
+  - title: whisper.cpp CLI flags and WAV input requirements
+    url: https://github.com/ggml-org/whisper.cpp/tree/master/examples/cli
+  - title: Three.js r188 WebGLRenderer
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+related:
+  - dual-camera-fps-viewmodel-and-webaudio-lipsync
+  - three-tier-crowd-lod-and-gltf-emissive-pitfall
+tags:
+  - local-llm
+  - llama-cpp
+  - whisper-cpp
+  - voice-input
+  - boss-ai
+  - electron
+---
+
+## Mental model
+
+Coupling a local LLM or speech-to-text model directly into a 60 Hz Three.js combat loop causes frame hitches and GPU contention if the model shares Metal/CUDA compute with WebGL2 rendering. Decouple the boss into two strict layers:
+
+1. **Deterministic 60 Hz Boss Body (`CrossroadsBossBehavior`)**: Owns movement speed multipliers, armor modifiers, phase transitions (Phase 2 at `<= 55%` HP), zero-allocation telegraphed ground smites, and summon caps. Every hitbox, timer, and telegraph runs synchronously on the fixed timestep with zero `await` points.
+2. **Asynchronous CPU-Only Tactical Brain + Opt-In Voice STT**:
+   - **LLM sidecar (`llama-server -ngl 0`)**: Runs strictly on CPU threads (0 GPU VRAM) with a strict GBNF grammar that forces valid JSON (`{ stance, bark, mood }`). Slow or unavailable responses fall back to a deterministic telemetry + bilingual keyword responder without ever stalling combat.
+   - **Voice STT sidecar (`whisper-cli -ng`)**: Never prompts for microphone permission at boot. Only captures mono audio while the player holds Push-to-Talk (`V`), resamples Float32 PCM to 16 kHz mono 16-bit signed PCM WAV (`RIFF/WAVE`), and hands base64 WAV over Electron IPC to `whisper-cli`. Pure browser builds fall back cleanly to Web Speech API or `/` text taunts.
+
+## In code (r188)
+
+### 1. Sequence-numbered async boss directives with deterministic 60 Hz execution
+
+```ts
+// Inside the 60 Hz fixed tick: body NEVER awaits the LLM
+this.bossBehavior.update(
+  dt,
+  boss.hp / Math.max(1, boss.maxHp),
+  boss.x,
+  boss.z,
+  playerPos.x,
+  playerPos.z,
+  swarmCenter.x,
+  swarmCenter.z,
+  arenaX,
+  arenaZ,
+  this.bossActionScratch
+);
+
+// Async brain query (supersedes stale periodic queries on explicit voice/text taunt)
+const seq = ++this.brainRequestSeq;
+const decision = await this.aiBrain.evaluateBossTactic(telemetry);
+if (this.stage !== 'gate_boss' || seq !== this.brainRequestSeq) return;
+
+const immediate: CrossroadsBossAction[] = [];
+this.bossBehavior.applyDirective(decision, immediate);
+```
+
+### 2. CPU-only `llama.cpp` + `whisper.cpp` sidecar flags (0 GPU VRAM)
+
+```js
+// llama-server: zero GPU offload (-ngl 0) so Three.js WebGL2 owns 100% of GPU frame time
+const llamaArgs = [
+  '-m', modelPath,
+  '--host', '127.0.0.1',
+  '--port', String(port),
+  '-c', '1024',
+  '-ngl', '0',
+  '-t', String(threads),
+];
+
+// whisper-cli: disable GPU (-ng), suppress timestamps (-nt), print clean text only (-np)
+const whisperArgs = [
+  '-m', modelPath,
+  '-f', tempWavPath,
+  '-ng',
+  '-nt',
+  '-np',
+  '-sns',
+  '-l', 'en',
+  '-t', String(threads),
+];
+```
+
+### 3. Pure 16 kHz mono PCM16 WAV encoding from Web Audio Float32 chunks
+
+```ts
+export function encodeMonoWav16k(samples: Float32Array, sourceSampleRate: number): Uint8Array {
+  const ratio = (sourceSampleRate > 0 ? sourceSampleRate : 16000) / 16000;
+  const outLength = Math.max(1, Math.floor(samples.length / ratio));
+  const dataBytes = outLength * 2;
+  const buffer = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buffer);
+  // Standard 44-byte RIFF/WAVE header (PCM=1, mono=1, 16000 Hz, 16-bit)
+  // Linearly resample Float32 [-1, 1] into Int16 little-endian samples
+  let writePos = 44;
+  for (let i = 0; i < outLength; i++) {
+    const srcIdx = i * ratio;
+    const i0 = Math.min(samples.length - 1, Math.floor(srcIdx));
+    const i1 = Math.min(samples.length - 1, i0 + 1);
+    const s = samples[i0] + (samples[i1] - samples[i0]) * (srcIdx - i0);
+    const c = s < -1 ? -1 : s > 1 ? 1 : s;
+    view.setInt16(writePos, c < 0 ? Math.round(c * 32768) : Math.round(c * 32767), true);
+    writePos += 2;
+  }
+  return new Uint8Array(buffer);
+}
+```
+
+## Pitfalls
+
+- **`whisper-cli` exits with code 11 on Opus-in-OGG files**: `whisper.cpp`'s built-in audio loader decodes 16 kHz PCM WAV and Ogg Vorbis, not Ogg Opus (which modern neural VO pipelines emit). Passing an Opus `.ogg` directly into `whisper-cli` fails with exit status `11`. Always send 16 kHz mono 16-bit PCM WAV (`encodeMonoWav16k` in runtime, or `ffmpeg -ar 16000 -ac 1 -c:a pcm_s16le -f wav pipe:1` in Node smoke tests).
+- **Dynamic LLM portrait lines triggering 404 audio fetches**: If the portrait comms system maps every `lineId` to `/audio/vo/${lineId}.ogg` automatically, dynamically generated LLM retorts (`malrik_react_1`, etc.) trigger 404 network errors in Chromium. Guard `playVoiceLine()` against `lineId === 'none'` and check `this.voManifest.clips[lineId]` before calling `fetch()`.
+- **Cold-cache CPU latency on 1.5B GGUFs exceeding short timeouts**: Upgrading from `qwen2.5-0.5b` (~280 ms) to `qwen2.5-1.5b-instruct-q4_k_m.gguf` improves retort quality substantially, but first-prompt CPU evaluation on 5 threads takes ~1.4-2.1 s. Set `boss_tactic` timeout to `3200 ms` while keeping the 60 Hz boss body completely decoupled so players never feel latency.
+- **Unpinned custom bosses falling into Tier 1/2 crowd LOD**: A custom boss spawned from a regular humanoid species (such as `dark_paladin` scaled 1.56x) will be placed in `crowdRigsGroup` and stripped of CSM shadows unless `pinHeroGroup: true` routes it to `heroRigsGroup` and sets `FLAG_BOSS` in `UnitStore`.
+- **Narrow boss header wrapping long titles + stance badges**: Displaying both a long boss name and a live AI stance string (`ENRAGED RECKONING | LLAMA 1.5B`) on a `520px` header wraps awkwardly onto two lines. Give `.boss-name` and `.boss-subtitle` `white-space: nowrap` and keep comms speaker labels `<= 18` characters to prevent ellipsis truncation next to mood badges.
+
+## Version notes
+
+- Verified on Three.js `r188`, Electron 35.7.5, `llama.cpp` server (`qwen2.5-1.5b-instruct-q4_k_m.gguf`, 5 CPU threads, `-ngl 0`), and `whisper.cpp` 1.9.6 (`ggml-tiny.en-q5_1.bin`, 5 CPU threads, `-ng`).
+- Measured CPU-only sidecar smoke latencies: English order 1,449 ms, Danish order 832 ms, Lieutenant bark 1,461 ms, Boss tactic GBNF JSON 2,112 ms, Whisper STT 781 ms (0 GPU VRAM used).
+- Visual WebGL2 gate during GP-01 Malrik boss encounter: 333 draw calls @ 60 FPS, `missingColorAttr === 0`, 0 console errors, 0 WebGL warnings.

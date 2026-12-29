@@ -1,0 +1,89 @@
+---
+title: Blender 5.2 rigged armatures, slotted NLA actions, and Three.js SkinnedMesh
+summary: Export multi-hero 22-bone rigs with Cycles vertex AO and 15 NLA clips from Blender 5.2.3 to Three.js r188 using SkeletonUtils.clone and AnimationMixer.
+three: r188
+blender: 5.2.3
+verified: 2026-12-28
+sources:
+  - title: three.js r188 SkeletonUtils.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/utils/SkeletonUtils.js
+  - title: three.js r188 AnimationMixer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/AnimationMixer.js
+  - title: Blender 5.2 glTF 2.0 exporter API
+    url: https://docs.blender.org/api/5.2/bpy.ops.export_scene.html
+related: [gltf-export-from-blender, animation-in-code, gltf-transform-meshopt-preserving-named-libraries]
+tags: [blender, animation, rigging, skinned-mesh, gltf, performance]
+---
+
+## Mental model
+
+Procedural multi-mesh character rigs (parenting ~38 separate `THREE.Mesh` primitives per unit) explode WebGL2 draw calls under Cascaded Shadow Maps (`20 units x 38 meshes x 2 passes = 1,520 draw calls`).
+
+Replacing procedural near-tier rigs with real glTF **`SkinnedMesh`** rigs exported from Blender 5.2.3 LTS cuts each hero from ~38 draw calls down to **1-4 draw calls** while delivering smooth joint bending, cloth/robe thigh blending, and GPU-skinned `AnimationMixer` crossfades.
+
+## In code (r188 + Blender 5.2.3)
+
+### 1. Exporting multiple armatures and NLA tracks in Blender 5.2.3
+
+Blender 5.2 replaced `action.fcurves` with Slotted Actions (`action.layers` + `action.slots`). Using `pose_bone.keyframe_insert(...)` automatically binds the action slot, and pushing each clip onto a uniquely named NLA track (`<Hero>_idle`, `<Hero>_run`, `<Hero>_attack`, `<Hero>_die`, `<Hero>_resurrect`) with hero-prefixed bone names (`Necro_Pelvis`, `Jeff_Pelvis`, `Skel_Pelvis`) prevents `GLTFLoader` node-name collisions:
+
+```python
+action = bpy.data.actions.new(name=clip_name)
+arm_obj.animation_data.action = action
+# keyframe_insert auto-creates the Blender 5.2 ActionSlot
+pb.keyframe_insert(data_path="rotation_euler", frame=frame)
+
+track = arm_obj.animation_data.nla_tracks.new()
+track.name = clip_name
+track.strips.new(clip_name, 1, action)
+arm_obj.animation_data.action = None
+
+bpy.ops.export_scene.gltf(
+    filepath=out_raw,
+    export_format="GLB",
+    use_selection=True,
+    export_yup=True,
+    export_skins=True,
+    export_animations=True,
+    export_animation_mode="NLA_TRACKS",
+    export_nla_strips=True,
+    export_anim_single_armature=False,
+    export_merge_animation="NONE",
+    export_vertex_color="ACTIVE",
+)
+```
+
+### 2. Cloning rigged heroes safely in Three.js r188
+
+Never use `object.clone(true)` on a `SkinnedMesh` hierarchy; it copies the mesh while leaving `SkinnedMesh.skeleton` pointing at the prototype's bones. Always clone with `SkeletonUtils.clone` and set `frustumCulled = false` on skinned meshes whose animations displace limbs far from rest bounds:
+
+```ts
+import * as THREE from 'three';
+import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+
+const rig = SkeletonUtils.clone(templateRig);
+const mixer = new THREE.AnimationMixer(rig);
+rig.traverse((obj) => {
+  if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
+    obj.frustumCulled = false;
+  }
+});
+
+const idle = mixer.clipAction(clips.idle);
+const attack = mixer.clipAction(clips.attack);
+attack.setLoop(THREE.LoopOnce, 1);
+attack.clampWhenFinished = true;
+idle.crossFadeTo(attack.reset().play(), 0.14, false);
+```
+
+## Pitfalls
+
+- **`action.fcurves` removed in Blender 5.2**: Scripts written for Blender 3.x/4.x that read `action.fcurves` raise `AttributeError` in Blender 5.2.3 LTS. Keyframe through `pose_bone.keyframe_insert()` or read via `action.layers[0].strips[0].channelbag(slot).fcurves`.
+- **Duplicate bone names across multi-hero GLBs**: Exporting 3 armatures whose bones are all named `Pelvis` or `Socket_R` forces `GLTFLoader` to rename duplicates (`Pelvis_1`, `Pelvis_2`) in export order. Prefix bones per archetype (`Necro_`, `Jeff_`, `Skel_`) so socket lookups and track bindings stay deterministic.
+- **Bone-heat weighting fails on modular sculpted armor**: Disconnected islands (ribs, lantern, halberd, shoulder plates) cause Blender `ARMATURE_AUTO` to fail. Assign explicit normalized vertex-group weights directly in `bmesh` (`bm.verts.layers.deform.new()`) with smooth vertical/joint blend bands.
+- **Meshopt compression on skinned GLBs**: Use `npx @gltf-transform/cli meshopt in.glb out.glb --level medium` (not `optimize`), which preserves all skins, `JOINTS_0`, `WEIGHTS_0`, `COLOR_0`, and all 15 animation clips (859 KB to 403 KB with 0 validator errors).
+
+## Version notes
+
+- Verified on Blender 5.2.3 LTS, `@gltf-transform/cli` v4.5.1, and Three.js r188 (`GLTFLoader` + `MeshoptDecoder` + `SkeletonUtils.clone`).
+- Measured draw-call drop: ~38 sub-mesh draws per hero down to 4 `SkinnedMesh` draws (89% reduction) with 22 bones and Cycles raytraced `COLOR_0` vertex AO intact.

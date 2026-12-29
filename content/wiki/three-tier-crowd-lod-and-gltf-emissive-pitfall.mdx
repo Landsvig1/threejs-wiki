@@ -1,0 +1,107 @@
+---
+title: Three-tier crowd LOD, shadow/reflection pass multiplication, and glTF emissiveIntensity defaults
+summary: Cut crowd scene draw calls by 80% across CSM and planar reflection passes, and avoid GLTFLoader's default emissiveIntensity=1.0 trap when tinting materials.
+three: r188
+verified: 2026-12-29
+sources:
+  - title: Three.js r188 GLTFLoader material parsing
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: Three.js r188 CSM (Cascaded Shadow Maps)
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSM.js
+  - title: Three.js r188 BatchedMesh
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/BatchedMesh.js
+related:
+  - draw-calls-and-instancing
+  - octahedral-impostors-and-vat
+  - blender-5-skinned-armatures-nla-gltf
+tags:
+  - crowd-rendering
+  - lod
+  - csm
+  - gltf
+  - draw-calls
+---
+
+## Mental model
+
+In a Three.js scene with 3-cascade CSM shadows and a planar water reflection pass, every mesh with `castShadow = true` in the main scene graph multiplies its draw-call cost by up to 5x per frame: 1 main pass + 3 CSM shadow-map passes + 1 planar reflection pass. Twenty multi-part articulated characters (12-16 sub-meshes each) easily reach 1,200-1,500 draw calls before a single horde battle begins.
+
+Keeping draw calls under 350 at 60+ FPS requires treating the render budget as a 3-tier crowd pipeline paired with per-pass visibility discipline:
+
+1. **Tier 0 (Near Hero Rigs, `<= 12-20` units)**: Full skeletal rigs (`SkinnedRigInstance` at 4 `SkinnedMesh` draws per hero) or articulated rigs for the nearest combatants plus priority heroes (Boss, companions, Lieutenants) pinned within extended range (65m).
+2. **Tier 1 (Mid Crowd, `<= 140` units)**: Single-draw `THREE.BatchedMesh` with `castShadow = false`, anchored to the terrain by a single-draw instanced contact-shadow and ground-ring pool (`CapsuleShadowPool`).
+3. **Tier 2 (Far / Overflow Crowd, up to 5,000 units)**: Single-draw octahedral impostor `InstancedMesh` (`ImpostorCrowdSystem`) packed straight from SoA buffers with zero heap allocations.
+4. **Pass Isolation**: Restrict CSM `castShadow = true` to priority heroes near the player, and place non-priority articulated crowd rigs in a separate `THREE.Group` that is hidden during the planar water reflection render pass.
+
+Separately, when dynamically re-tinting parsed glTF materials at runtime (for example, desaturating flesh/armor on undead conversion while preserving glowing lanterns or runes), remember that `GLTFLoader` initializes `emissiveIntensity = 1.0` even on non-emissive materials whose `emissive` color is pure black (`0x000000`).
+
+## In code (r188)
+
+### 1. Separating hero vs. crowd groups for CSM and planar reflections
+
+```ts
+// Split scene groups so planar water reflections skip non-hero articulated crowd rigs
+const heroRigsGroup = new THREE.Group();
+const crowdRigsGroup = new THREE.Group();
+scene.add(heroRigsGroup, crowdRigsGroup);
+
+// Restrict 3-cascade CSM shadow casting to priority heroes within 28m
+function setUnitCastShadow(unit: CombatUnit, isPriorityHero: boolean, distSq: number): void {
+  const shouldCast = isPriorityHero && distSq < 28 * 28;
+  for (const mesh of unit.meshes) {
+    mesh.castShadow = shouldCast;
+  }
+}
+
+// In the planar water reflection pass:
+const prevCrowdVis = crowdRigsGroup.visible;
+const prevShadowsVis = capsuleShadows.mesh.visible;
+crowdRigsGroup.visible = false;
+capsuleShadows.mesh.visible = false;
+water.renderReflection(renderer, scene, camera, config.planarReflections);
+crowdRigsGroup.visible = prevCrowdVis;
+capsuleShadows.mesh.visible = prevShadowsVis;
+```
+
+### 2. Distance center vs. camera frustum in tactical isometric views
+
+```ts
+// Tactical cameras sit ~22-28m above and behind the player.
+// Measure Tier 0/1/2 distances from playerPos while culling against the camera frustum.
+camera.updateMatrixWorld();
+projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+frustum.setFromProjectionMatrix(projScreenMatrix);
+
+crowdRouter.route(unitStore, playerPos.x, playerPos.y, playerPos.z, frustum);
+```
+
+### 3. Detecting truly emissive glTF materials safely
+
+```ts
+// Snapshot once at clone time
+const baseEmissiveSum = snap.baseEmissive.r + snap.baseEmissive.g + snap.baseEmissive.b;
+const isEmissiveProp = snap.baseEmissiveIntensity > 0.05 && baseEmissiveSum > 0.08;
+
+if (isUndeadThrall && !isEmissiveProp) {
+  // Desaturate albedo & roughen armor without leaking emissive glow onto the body
+  mat.roughness = 0.92;
+  mat.emissive.setHex(0x000000);
+  mat.emissiveIntensity = 0;
+} else if (isUndeadThrall && isEmissiveProp) {
+  // Preserve pinpoint lantern / crystal glow
+  mat.emissive.setHex(0x45dba8);
+  mat.emissiveIntensity = Math.min(2.3, snap.baseEmissiveIntensity);
+}
+```
+
+## Pitfalls
+
+- **Checking `emissiveIntensity > 0.5` alone on glTF materials**: `GLTFLoader` sets `emissiveIntensity = 1.0` on every `MeshStandardMaterial` even when `emissive` is `(0, 0, 0)`. Checking intensity without checking `emissive.r + emissive.g + emissive.b` misclassifies every cloth, bone, and metal material as an emissive prop and turns the entire character into a solid glowing silhouette.
+- **Measuring Tier 0 near radius from `camera.position` in top-down/tactical games**: If the tactical camera floats 23m away from the player and `nearMaxDist` is 18-20m, units standing right beside the player fail the near check and pop straight into Tier 1 batched proxies. Pass the player/focus position for distance scoring and pass `THREE.Frustum` separately for visibility culling.
+- **Forgetting `castShadow = false` on `BatchedMesh` / `InstancedMesh` LOD crowds**: Leaving `castShadow = true` on `ArmyBatchLOD` forces the GPU to re-submit every batched unit 3 extra times for CSM shadow maps even when a single-draw `CapsuleShadowPool` already grounds them.
+- **Custom `onBeforeCompile` hooks on `SkinnedMesh`**: In Three.js r188, `#include <worldpos_vertex>` executes after `#include <skinning_vertex>`, so engine lighting/CSM/wetness patches injected at `#include <worldpos_vertex>` compose cleanly onto `SkinnedMesh` materials without breaking bone skinning.
+
+## Version notes
+
+- Verified on Three.js `r188` in Chromium WebGL2 (`ANGLE/Metal`, macOS) with 3-cascade `CSM`, planar `WaterSystem` reflection, `SkinnedMesh` (`SkeletonUtils.clone`), `THREE.BatchedMesh`, and `InstancedMesh` octahedral impostors.
+- Measured draw-call drop on GP-02 Cairn (71 active units across the valley, 12 undead beside the player): from **1,532 draw calls (~22-36 FPS, 70% DRS)** down to **297-301 draw calls (60-68 FPS, 100% native render scale)** with zero console warnings or WebGL errors.

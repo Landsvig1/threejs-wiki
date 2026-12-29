@@ -1,0 +1,118 @@
+---
+title: Dual tactical/FPS cameras, first-person viewmodel isolation, and Web Audio AnalyserNode lip-sync
+summary: Toggle between isometric and FPS cameras in Three.js r188 without viewmodel light wash, reflection leaks, or billboard blowup, plus zero-alloc RMS lip-sync.
+three: r188
+verified: 2026-12-29
+sources:
+  - title: Three.js r188 PerspectiveCamera
+    url: https://github.com/mrdoob/three.js/blob/r188/src/cameras/PerspectiveCamera.js
+  - title: Three.js r188 CSM (Cascaded Shadow Maps)
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSM.js
+  - title: MDN Web Audio API AnalyserNode
+    url: https://developer.mozilla.org/en-US/docs/Web/API/AnalyserNode
+  - title: MDN Pointer Lock API
+    url: https://developer.mozilla.org/en-US/docs/Web/API/Pointer_Lock_API
+related:
+  - three-tier-crowd-lod-and-gltf-emissive-pitfall
+  - draw-calls-and-instancing
+tags:
+  - fps-camera
+  - viewmodel
+  - csm
+  - pointer-lock
+  - web-audio
+  - lip-sync
+---
+
+## Mental model
+
+Switching a Three.js game dynamically between an elevated isometric/tactical camera (`fov = 50`, `near = 0.35`) and an eye-level first-person camera (`fov = 74`, `near = 0.08`) exposes three rendering traps that never appear in a tactical-only build:
+
+1. **Viewmodel pass and lighting isolation**: Parenting a first-person weapon/staff viewmodel directly to `THREE.PerspectiveCamera` requires adding `camera` to `scene`, which leaks the viewmodel into planar water reflection passes. Furthermore, patching viewmodel materials with clustered player-centered point lights or bounce shaders places a 0.4m aura light directly on top of the weapon, washing dark metal and bone in bright green.
+2. **World-space billboard blowup**: Fixed-width world-space billboards (such as GPU instanced enemy health bars sized 1.5-2.6m wide for a 23m elevated camera) project to giant 250-300px slabs across the screen when viewed from 5m away at eye level with `fov = 74`.
+3. **Browser `ESC` pointer-lock swallowing**: Pressing `Escape` while Pointer Lock is active releases the lock via `pointerlockchange` and frequently prevents a `keydown(Escape)` event from firing. Tracking an `intentionalPointerUnlock` flag distinguishes deliberate UI/mode transitions from user `Escape` presses so the pause menu opens reliably on a single press.
+
+For scripted voice-over lip-sync, routing decoded `.ogg` (Opus) voice clips through a dedicated `GainNode -> AnalyserNode` bus lets the 2D portrait renderer read real vocal amplitude via a pre-allocated `Float32Array` with zero per-frame allocations, while falling back automatically to procedural syllable oscillation when audio is muted or before user gesture unlock.
+
+## In code (r188)
+
+### 1. Scene-anchored viewmodel with CSM-only shading and reflection hiding
+
+```ts
+// Attach viewmodel to scene (not camera) so planar reflection passes can hide it cleanly.
+scene.add(firstPersonViewmodel.root);
+engine.addReflectionHiddenObject(firstPersonViewmodel.root);
+
+// Setup CSM shadow cascades ONLY (prevents 3x CSM directional sun overexposure)
+// without injecting clustered player-aura lights or necro bounce wash.
+for (const mat of firstPersonViewmodel.getMaterials()) {
+  engine.shadows.setupMaterial(mat);
+}
+
+// Sync right after cameraCtrl.update() so the viewmodel never lags by one frame.
+firstPersonViewmodel.root.position.copy(camera.position);
+firstPersonViewmodel.root.quaternion.copy(camera.quaternion);
+```
+
+### 2. Tactical and FPS yaw convention alignment
+
+```ts
+// Player 3D rig faces (+sin(playerYaw), +cos(playerYaw)).
+// FPS camera with rotation.order = 'YXZ' and rotation.set(fpsPitch, camYaw, 0)
+// looks along (-sin(camYaw), -cos(camYaw)) horizontally.
+// Since sin(camYaw + PI) = -sin(camYaw) and cos(camYaw + PI) = -cos(camYaw):
+if (nextMode === 'fps') {
+  this.yaw = currentPlayerYaw - Math.PI;
+  this.targetYaw = this.yaw;
+  this.camera.fov = 74;
+  this.camera.near = 0.08;
+  this.camera.updateProjectionMatrix();
+}
+```
+
+### 3. Distance-scaled world-space health bars for FPS
+
+```ts
+const fpsDistScale =
+  this.cameraMode === 'fps' ? clamp(Math.sqrt(dSq) / 26, 0.24, 0.72) : 1.0;
+const barW = clamp(u.radius * 2.1, 1.05, 2.6) * fpsDistScale;
+```
+
+```glsl
+// Keep billboard height proportional to scaled width inside the instanced vertex shader
+float w = aBarWorld.w;
+float h = min(mix(0.14, 0.21, aBarData.y), max(0.06, w * 0.14));
+```
+
+### 4. Zero-allocation `AnalyserNode` voice RMS for portrait lip-sync
+
+```ts
+// Allocate scratch array once at construction time (fftSize = 256)
+private readonly voiceRmsScratch = new Float32Array(256);
+
+public getVoiceRmsLevel(): number {
+  if (!this.voicePlaying || !this.voiceAnalyser || !this.isUnlocked() || this.config.muted) {
+    return 0;
+  }
+  this.voiceAnalyser.getFloatTimeDomainData(this.voiceRmsScratch);
+  let sumSq = 0;
+  for (let i = 0; i < this.voiceRmsScratch.length; i++) {
+    const s = this.voiceRmsScratch[i];
+    sumSq += s * s;
+  }
+  return clamp(Math.sqrt(sumSq / this.voiceRmsScratch.length) * 5.2, 0, 1);
+}
+```
+
+## Pitfalls
+
+- **Close-range aura light washing the first-person viewmodel**: Registering viewmodel `MeshStandardMaterial`s through a full clustered-lighting + bounce shader places the player's own point light ~0.4m from the weapon, turning dark iron and bone neon green. Fix: call `shadows.setupMaterial(mat)` only so CSM cascade selection prevents 3x sun intensity while skipping clustered dynamic aura lights.
+- **Unpatched `MeshStandardMaterial` under 3-cascade CSM**: Conversely, leaving a viewmodel material completely unpatched when using `CSM` causes Three.js to shade it with all 3 directional cascade lights simultaneously (3x blown-out highlights). Always call `shadows.setupMaterial(mat)`.
+- **Giant health-bar billboards in eye-level FPS**: Health bars tuned for a 23m elevated camera (`width = 1.8-2.6m`) dominate the viewport when an enemy stands 4-6m away at eye level. Filter bars inside `4.5m` in FPS and scale both width and height proportionally with distance.
+- **Pointer Lock `requestPointerLock()` rejections in headless or automated tests**: Modern Chromium returns a Promise from `requestPointerLock()` that rejects when invoked without a user gesture or in headless Playwright. Always wrap in `try/catch` and chain `.catch(() => {})` so zero uncaught console errors occur.
+- **`ArrayBuffer` detachment during `AudioContext.decodeAudioData`**: Prefetching compact `.ogg` SFX bytes before audio unlock and passing the raw `ArrayBuffer` directly to `decodeAudioData()` detaches the buffer. Always pass `bytes.slice(0)` so retries or re-unlocks never crash with `DataCloneError`.
+
+## Version notes
+
+- Verified on Three.js `r188` with Chromium headless WebGL2 (macOS ANGLE Metal), Vite 6.4.6, and Web Audio Opus `.ogg` decoding (48 kHz mono, `-16 LUFS` offline Kokoro-82M VO and `-14 LUFS` CC0 SFX).
+- FPS mode renders at 286-289 draw calls at 60 FPS with 0 WebGL warnings, 0 console errors, and `missingColorAttr === 0`.
