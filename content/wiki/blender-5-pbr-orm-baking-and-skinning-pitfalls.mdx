@@ -23,9 +23,9 @@ In headless Cycles, however, naive `DIFFUSE` baking blackens metals, calling `ve
 
 ## In code (r188)
 
-### 1. Emit-pass metallic-safe PBR baking & shared ORM packing in Blender 5.2.3
+### 1. Emit-pass metallic-safe PBR baking, shared ORM packing & native WebP GLB export in Blender 5.2.3
 
-Route each Principled BSDF input (`Base Color`, `Roughness`, `Metallic`, and `ShaderNodeAmbientOcclusion` for distance-bounded AO) into a temporary `ShaderNodeEmission` node and bake `type='EMIT'` so metallic surfaces retain exact albedo, then pack `R=AO`, `G=Roughness`, `B=Metallic` into one linear PNG wired through Blender's `glTF Material Output` node group:
+Route each Principled BSDF input (`Base Color`, `Roughness`, `Metallic`, and `ShaderNodeAmbientOcclusion` for distance-bounded AO) into a temporary `ShaderNodeEmission` node and bake `type='EMIT'` so metallic surfaces retain exact albedo, pack `R=AO`, `G=Roughness`, `B=Metallic` into one linear PNG wired through Blender's `glTF Material Output` node group, and export directly with Blender 5.2's native WebP encoder (`EXT_texture_webp`) to shrink 1024x1024 PBR GLBs by ~3.8x with zero external image tool dependencies:
 
 ```python
 # Create Blender 5.2 glTF 2.0 Occlusion node group (uses node_tree.interface)
@@ -43,6 +43,16 @@ nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 gltf_out = nt.nodes.new("ShaderNodeGroup")
 gltf_out.node_tree = ng
 nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+# Native Blender 5.2 WebP texture compression (EXT_texture_webp) + lossless PNG archives on disk
+bpy.ops.export_scene.gltf(
+    filepath=raw_glb,
+    export_format="GLB",
+    use_selection=True,
+    export_image_format="WEBP",
+    export_image_webp_fallback=False,
+    export_image_quality=90,
+)
 ```
 
 ### 2. Three.js r188 skinned Normal and AO inspection shaders
@@ -81,10 +91,11 @@ aoInspectMat.customProgramCacheKey = () => 'turntable-ao-r-channel';
 - **Never use `img.save_render()` for PBR textures**: `save_render()` applies the scene's AgX/Filmic view transform, corrupting tangent-space normal vectors and linear ORM channels. Set `img.colorspace_settings.name` (`'sRGB'` for albedo/emissive, `'Non-Color'` for normal/ORM/AO) and call `img.save()`.
 - **Linear AO looks washed out under ACES + sRGB**: A `Non-Color` ORM red channel sampled into `MeshBasicMaterial` displays linear `[0.5..0.9]` values bright near white after sRGB encoding. Apply `pow(ao, 2.2)` in the AO inspection debug shader so baked crevice contrast matches visual perception.
 - **Single-atlas `emissiveMap` faction tinting trap**: When collapsing a multi-material hero onto 1 unified PBR material (`map` + `emissiveMap`), checking `emissiveIntensity > 0.05` treats the entire character material as an emissive prop and washes the whole body neon green on undead conversion. Always branch on `Boolean(mat.emissiveMap)`: modulate `mat.color` to desaturated corpse-slate (`0x8c949e`), raise `roughness` (`>= 0.94`), dull `metalness` (`* 0.55`), and shift ONLY `mat.emissive` to cold emerald (`0x45dba8`) so black pixels in `emissiveMap` stay matte while pinpoint eyes, lantern flames, and visors glow cleanly.
-- **Three.js r188 `GLTFLoader` embedded PNG decoding in Node/Vitest**: Parsing GLBs that embed PNG textures in Node fails with `ReferenceError: self is not defined` inside `GLTFParser.loadImageSource` (unlike vertex-color-only GLBs). Stub `globalThis.self = globalThis` and `globalThis.createImageBitmap` inside a `try/finally` block in Node unit tests to validate full embedded-texture PBR GLBs headlessly.
+- **Three.js r188 `GLTFLoader` embedded PNG/WebP decoding in Node/Vitest**: Parsing GLBs that embed PNG or `EXT_texture_webp` textures in Node fails with `ReferenceError: self is not defined` inside `GLTFParser.loadImageSource` (unlike vertex-color-only GLBs). Stub `globalThis.self = globalThis` and `globalThis.createImageBitmap` inside a `try/finally` block in Node unit tests to validate full embedded-texture PBR GLBs headlessly.
+- **Native Blender 5.2 `export_image_format="WEBP"` + `export_image_webp_fallback=False`**: Keeping `export_image_webp_fallback=True` (the default) duplicates every texture as both PNG and WebP, inflating GLBs above raw PNG size. Setting `export_image_webp_fallback=False` with `export_image_quality=90` emits clean `EXT_texture_webp`-only GLBs that decode natively in Three.js r188 / Chromium WebGL2, pass `@gltf-transform/cli meshopt` and `validate` with 0 errors, and cut 1024x1024 PBR hero GLBs ~3.8x (from ~3.3 MB down to ~830-1,018 KB) while leaving lossless PNGs on disk under `assets/heroes/<name>/textures/`.
 
 ## Version notes
 
 - Verified on Blender 5.2.3 LTS, `@gltf-transform/cli` v4.5.1, and Three.js r188 (`PCFShadowMap`, `RoomEnvironment` + `PMREMGenerator`, `GLTFLoader` + `MeshoptDecoder`).
-- Measured on all 5 isolated Track D hero GLBs (`public/models/heroes/{necromancer,jeff,skeleton,orc,dark_paladin}.glb`): 1 `SkinnedMesh` draw call each, 22 bones, 5 NLA clips, 1024x1024 Albedo/Normal/ORM/Emissive maps, 0 `@gltf-transform/cli validate` errors.
-- Live WebGL2 runtime impact after wiring all 5 heroes into `CombatSystem`: GP-01 Malrik boss draw calls dropped from 333 to 228 (-32%), GP-02 Cairn Tactical dropped from 302 to 214 @ 71 FPS (-29%), and FPS mode dropped from 270 to 207 @ 60 FPS.
+- Measured across all 9 isolated Track D humanoid hero GLBs (`public/models/heroes/{necromancer,jeff,skeleton,orc,dark_paladin,goblin,elf_ranger,dwarf_ironbreaker,arcane_wizard}.glb`): 1 `SkinnedMesh` draw call each, 22 bones, 5 NLA clips, 1024x1024 `EXT_texture_webp` Albedo/Normal/ORM/Emissive maps (~830-1,018 KB each, ~7.9 MB combined), 0 `@gltf-transform/cli validate` errors.
+- Live WebGL2 runtime impact after wiring all 9 humanoid PBR heroes into `CombatSystem`: Title dropped to 160 draw calls @ 60 FPS, GP-01 Malrik boss dropped from 333 to 202 (-39%), GP-02 Cairn Tactical dropped from 302 to 183 @ 69 FPS (-39% vs Track C, -88% vs pre-Day 3), and FPS mode dropped from 270 to 191 @ 60 FPS.
