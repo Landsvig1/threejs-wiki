@@ -1,0 +1,125 @@
+---
+title: Blender 5.2 non-humanoid rigging, BMesh weight traps, and GLB-to-impostor baking
+summary: Prevent BMesh subdiv deform-weight corruption, key non-humanoid bones in character space, and bake 5,000-unit impostor atlases directly from rigged PBR GLBs.
+three: r188
+blender: 5.2.3
+verified: 2026-12-29
+sources:
+  - title: Blender 5.2 BMesh Operators API (create_icosphere)
+    url: https://docs.blender.org/api/5.2/bmesh.ops.html#bmesh.ops.create_icosphere
+  - title: Blender 5.2 Depsgraph Evaluated Mesh API (new_from_object)
+    url: https://docs.blender.org/api/5.2/bpy.types.BlendDataMeshes.html#bpy.types.BlendDataMeshes.new_from_object
+  - title: three.js r188 SkinnedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/SkinnedMesh.js
+related: [blender-5-pbr-orm-baking-and-skinning-pitfalls, blender-5-skinned-armatures-nla-gltf, octahedral-impostors-blender-5-baker]
+tags: [blender, bmesh, skinning, rigging, non-humanoid, impostors, gltf]
+---
+
+## Mental model
+
+Rigging non-humanoid dark-fantasy creatures (quadrupeds, hunched colossi, winged stone fiends, ancient treants, and 32-bone dragons) in headless Blender 5.2 introduces two classes of bugs that rarely surface on upright 22-bone humanoids:
+
+1. **Silent BMesh weight smearing**: Running `bmesh.ops.create_icosphere(..., subdivisions=2)` directly inside an active `BMesh` invalidates prior `set(bm.verts)` identity checks. Diffing `[v for v in bm.verts if v not in prev_verts]` then matches every existing vertex in the mesh, stamping later limb/claw weights onto wings, spines, and torsos until glTF's 4-influence cap drops the real bone weights.
+2. **Arbitrary bone rest axes**: Horizontal spines, backward-pointing tails, and diagonally swept wing spars each have different local `+Y` bone axes in Blender Pose Mode. Keying Euler angles directly in local bone space causes inverted wing flaps and twisted tails unless you conjugate desired character-space rotations through each bone's rest matrix (`R_rest^T @ M_armature @ R_rest`).
+
+Once all humanoid and non-humanoid characters ship as isolated 1-draw WebP PBR GLBs, the octahedral impostor baker can import those exact GLBs, lock each armature to its `*_idle` clip, evaluate the deformed mesh via the depsgraph, and bake PBR `Albedo * AO + Emissive` plus tangent-mapped `World -> Object` normals so distant 5,000-unit Tier 2 crowds match Tier 0 silhouettes.
+
+## In code (r188)
+
+### 1. Isolated temporary BMesh creation prevents subdiv deform-weight corruption
+
+Build every `bmesh.ops` primitive in a scratch `bmesh.new()` instance and copy only its vertices and faces into the target `BMesh`, clearing each vertex deform dict before writing normalized weights:
+
+```python
+def add_weighted_primitive(bm, deform_layer, create_fn, mat_idx, weight_fn, smooth=True):
+    tmp = bmesh.new()
+    create_fn(tmp)
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+
+    vmap = {}
+    new_verts = []
+    for tv in tmp.verts:
+        bv = bm.verts.new(tv.co)
+        dw = bv[deform_layer]
+        dw.clear()
+        weights = weight_fn(tv.co)
+        total = sum(w for w in weights.values() if w > 1e-4)
+        for bone_idx, w in weights.items():
+            if w > 1e-4:
+                dw[bone_idx] = w / total
+        vmap[tv.index] = bv
+        new_verts.append(bv)
+
+    for tf in tmp.faces:
+        f = bm.faces.new([vmap[v.index] for v in tf.verts])
+        f.material_index = mat_idx
+        f.smooth = smooth
+    tmp.free()
+    return new_verts
+```
+
+### 2. Character-space pose keying for arbitrary non-humanoid bone axes
+
+Convert intuitive Three.js character-space Euler angles (`rx` = pitch forward/down, `ry` = yaw left around up, `rz` = roll/wing-flap around forward) into each bone's local rest frame via its orthonormal rest basis `pb.bone.matrix_local.to_3x3()`:
+
+```python
+import mathutils
+
+def key_creature_pose(arm_obj, bone_prefix, frame, rotations_three, locations_three=None):
+    for bname, (rx, ry, rz) in rotations_three.items():
+        pb = arm_obj.pose.bones[f"{bone_prefix}_{bname}"]
+        r_rest = pb.bone.matrix_local.to_3x3()
+        m_arm = (
+            mathutils.Matrix.Rotation(ry, 3, "Z")
+            @ mathutils.Matrix.Rotation(-rz, 3, "Y")
+            @ mathutils.Matrix.Rotation(rx, 3, "X")
+        )
+        pb.rotation_euler = (r_rest.transposed() @ m_arm @ r_rest).to_euler("XYZ")
+
+    if locations_three:
+        for bname, (dx, dy_up, dz_fwd) in locations_three.items():
+            pb = arm_obj.pose.bones[f"{bone_prefix}_{bname}"]
+            r_rest = pb.bone.matrix_local.to_3x3()
+            pb.location = r_rest.transposed() @ mathutils.Vector((dx, -dz_fwd, dy_up))
+```
+
+### 3. Evaluating rigged PBR GLBs cleanly for octahedral impostor baking
+
+Mute all non-idle NLA tracks after `bpy.ops.import_scene.gltf`, select the `*_idle` action, evaluate through `evaluated_depsgraph_get()`, bake `matrix_world`, and feed the PBR tangent normal map through `VectorTransform (WORLD -> OBJECT)` for Pass 2:
+
+```python
+bpy.ops.import_scene.gltf(filepath=glb_path)
+if arm_obj and arm_obj.animation_data:
+    idle_act = None
+    for track in arm_obj.animation_data.nla_tracks:
+        track.mute = True
+        for strip in track.strips:
+            if strip.action and strip.action.name.lower().endswith("_idle"):
+                idle_act = strip.action
+    if idle_act:
+        arm_obj.animation_data.action = idle_act
+        bpy.context.scene.frame_set(15)
+bpy.context.view_layer.update()
+
+depsgraph = bpy.context.evaluated_depsgraph_get()
+eval_obj = src_mesh_obj.evaluated_get(depsgraph)
+static_mesh = bpy.data.meshes.new_from_object(
+    eval_obj, preserve_all_data_layers=True, depsgraph=depsgraph
+)
+static_mesh.transform(src_mesh_obj.matrix_world)
+static_mesh.update()
+```
+
+## Pitfalls
+
+- **`bmesh.ops.create_icosphere(..., subdivisions=2)` breaks `set(bm.verts)` diffing**: On Blender 5.2.3, running `create_icosphere` with `subdivisions >= 2` on a populated `BMesh` causes `len([v for v in bm.verts if v not in prev_set])` to equal `len(bm.verts)` (matching all pre-existing vertices, e.g. 142/142 on a 100-vert mesh + 42-vert sphere). Any weight assignment loop over `new_verts` then appends the sphere's bone to the entire mesh, producing `WARNING: There are more than 4 joint vertex influences` during glTF export and freezing wings/limbs in Three.js while `THREE.SkeletonHelper` bones detach and flap in mid-air. Always isolate `bmesh.ops` primitives in `tmp = bmesh.new()` and visually inspect `SkeletonHelper` + wireframe in a posed frame.
+- **Segmented creature limbs open cap seams on bend**: Building quadruped forelegs, dragon legs, or gnarled treant roots as separate capped upper/lower cylinders leaves hard step seams when knees or elbows flex. Loft the entire limb chain in one continuous mesh using parallel-transport cross-section frames (`Quaternion(prev_tan.cross(tan), angle)`) and blended joint ring weights.
+- **Single-sided wing membranes vanish under backface culling**: glTF PBR materials with `use_backface_culling = True` render single-plane bat/dragon wings invisible from rear or 3/4 angles. Extrude membranes into closed double-sided shells (top surface + inverted bottom surface + stitched perimeter rim) before UV unwrapping.
+- **NLA track leakage during GLB impostor baking**: Importing an NLA-animated GLB into Blender can leave `die` or `resurrect` tracks unmuted or active on frame 1, baking a collapsed or subterranean silhouette into the impostor atlas. Explicitly mute every `nla_track`, assign the `*_idle` action, call `scene.frame_set(15)` + `view_layer.update()`, and bake the depsgraph-evaluated mesh.
+- **Turntable camera and shadow clipping on wide/tall bosses**: Fixed humanoid turntable camera distances (`maxDistance = 12`) and `[-2.4, 2.4]` directional shadow frustums clip 5.2m dragons with 7.8m wingspans and frame quadruped bust shots over empty air behind the head. Compute `fitDist` from `Math.max(size.x, size.y, size.z)`, expand the shadow frustum and plinth scale from bounding extents, and aim bust presets at the world position of the `*_Head` bone.
+
+## Version notes
+
+- Verified on Blender 5.2.3 LTS, `@gltf-transform/cli` v4.5.1, and Three.js r188 (`GLTFLoader` + `MeshoptDecoder` + `SkeletonUtils` + `SkeletonHelper`).
+- Applied across all 14 Track D WebP PBR assets (9 humanoids + 5 non-humanoids: `dire_wolf` 22 bones / 842 KB, `cave_troll` 24 bones / 849 KB, `gargoyle` 27 bones / 839 KB, `forest_treant` 22 bones / 876 KB, `crimson_dragon` 32 bones / 925 KB), eliminating all `> 4 joint vertex influences` glTF export warnings across all 14 GLBs.
+- Re-baked the 2048x2048 octahedral impostor atlas (`impostor_albedo.png`, `impostor_normal.png`, `manifest.json` v2) directly from all 14 Track D PBR GLBs in 5.98s; verified at 60 FPS / 2 draw calls for 5,000 units (`bench_crowd5000.py`) and 73/73 live 1-draw PBR skinned units in GP-02 Vale Conquest (174 draw calls @ 60 FPS).
