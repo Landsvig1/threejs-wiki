@@ -1,0 +1,120 @@
+---
+title: Privileged Electron custom protocol with COOP/COEP for Three.js, AudioWorklet, and SharedArrayBuffer
+summary: Replace file:// loading in Electron with a privileged app:// protocol and COOP/COEP headers so GLBs, VO manifests, AudioWorklet, and SharedArrayBuffer all work.
+three: r188
+verified: 2026-12-30
+sources:
+  - title: Electron protocol API (registerSchemesAsPrivileged and handle)
+    url: https://www.electronjs.org/docs/latest/api/protocol
+  - title: MDN Cross-Origin Isolation and SharedArrayBuffer requirements
+    url: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SharedArrayBuffer#security_requirements
+  - title: Three.js r188 WebGLRenderer
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+tags:
+  - electron
+  - coop-coep
+  - audioworklet
+  - shared-array-buffer
+  - packaging
+---
+
+## Mental model
+
+Shipping a Vite + Three.js r188 game inside Electron with `win.loadFile('dist/index.html')` breaks every modern browser subsystem the engine depends on:
+
+1. Root-relative fetches (`/models/heroes/jeff.glb`, `/audio/vo/manifest.json`, `/textures/impostors/manifest.json`) resolve to the OS filesystem root (`file:///models/...`) instead of `dist/`.
+2. `AudioContext.audioWorklet.addModule('/audio/worklets/crowd-bed.processor.js')` requires a secure origin and valid JavaScript MIME type.
+3. `SharedArrayBuffer` (used by off-thread simulation workers) stays disabled unless `window.crossOriginIsolated === true`, which requires HTTP response headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`).
+
+Registering a privileged custom scheme (`app://ossuary/`) before `app.whenReady()` and serving `dist/` through `protocol.handle()` turns Electron's local bundle into a secure, cross-origin-isolated origin with zero local HTTP server port conflicts.
+
+## In code (r188)
+
+### 1. Pure path/MIME/header module (`electron/appProtocol.cjs`)
+
+Keeping scheme constants, MIME mappings, isolation headers, and traversal blocking in a pure CommonJS module lets both `electron/main.cjs` and Node Vitest unit tests share the exact same contract without importing Electron runtime APIs.
+
+```js
+const path = require('node:path');
+
+const APP_SCHEME = 'app';
+const APP_HOST = 'ossuary';
+
+const ISOLATION_HEADERS = Object.freeze({
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Embedder-Policy': 'require-corp',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+});
+
+const MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.glb': 'model/gltf-binary',
+  '.ogg': 'audio/ogg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.wasm': 'application/wasm',
+});
+
+function resolveDistFilePath(rawPathname, distRoot) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(rawPathname || '/');
+  } catch {
+    return null;
+  }
+  if (decoded.includes('\0') || decoded.includes('\\')) return null;
+
+  const normalized = decoded === '/' || decoded === '' ? '/index.html' : decoded;
+  if (normalized.split('/').some((seg) => seg === '..')) return null;
+
+  const root = path.resolve(distRoot);
+  const relPath = normalized.replace(/^\/+/, '');
+  const resolved = path.resolve(root, relPath || 'index.html');
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) return null;
+  return resolved === root ? path.resolve(root, 'index.html') : resolved;
+}
+```
+
+### 2. Register scheme privileges before `app.whenReady()`
+
+```js
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: APP_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+    },
+  },
+]);
+```
+
+Inside `protocol.handle(APP_SCHEME, ...)`, reject non-matching hostnames and `null` resolved paths with HTTP `403`, read the file from `dist/`, set `Content-Type` from `MIME_TYPES`, attach `ISOLATION_HEADERS`, and load `app://ossuary/index.html` instead of `win.loadFile()`.
+
+### 3. Renderer verification invariants
+
+Inside the real Electron window:
+
+- `location.origin === 'app://ossuary'`
+- `window.crossOriginIsolated === true`
+- `typeof SharedArrayBuffer === 'function'`
+- `CrowdAudioWorklet` connects in `'worklet'` mode (not `'fallback'`)
+- `SimWorkerBridge` selects `'worker-shared'` rather than `'worker-transfer'`
+
+## Pitfalls
+
+- **Calling `registerSchemesAsPrivileged` inside `app.whenReady()`**: Electron silently ignores scheme privilege registration after `ready`, dropping `fetch()`, ES modules, `AudioWorklet`, and secure-context gating.
+- **Prefix check without `path.sep`**: Checking `resolved.startsWith(root)` allows a sibling directory named `dist-private` to match `dist`. Always check `resolved.startsWith(root + path.sep)`.
+- **Ignoring encoded backslashes and null bytes**: On POSIX, `path.resolve(root, '..\\package.json')` does not treat `\` as a directory separator, and `%00` can sneak into decoded paths. Reject `'\0'`, `'\\'`, and any `'..'` segment after `decodeURIComponent()`.
+- **Chromium URL dot-segment normalization during negative tests**: In renderer tests, `fetch('/%2e%2e/package.json')` is normalized by WHATWG URL parsing before reaching `protocol.handle()`, returning `404` when `dist/package.json` does not exist. Test both the renderer HTTP status (`403` or `404`) and `resolveDistFilePath('/%2e%2e/package.json') === null` directly in Node.
+- **Sidecar `extraResources` path shadowing**: When packaging with `electron-builder` and `asar: true`, binaries and models placed in `extraResources` (`resources/bin` -> `bin`, `resources/models` -> `models`) live under `process.resourcesPath`, not inside `app.asar`. Always include `process.resourcesPath` in sidecar discovery and guard `llamaSidecar.start()` behind an opt-out env var (`OSSUARY_DISABLE_SIDECAR=1`) for fast desktop smoke runs.
+
+## Version notes
+
+- Verified on Electron `45.8.2` with Three.js `r188` and Vite `6.2.2`.
+- In Electron 45, `webContents.on('console-message', ...)` emits `(event, messageDetails)` where `level` is a string (`'error'`, `'warning'`, `'info'`, `'debug'`); keep a fallback branch for the deprecated numeric positional signature if supporting older Electron majors.

@@ -90,7 +90,9 @@ export function hashUnitStore(store: UnitStore, seed = 0x811c9dc5): number {
 // Enforce prediction barrier so rollback depth never exceeds maxRollbackFrames (8)
 const earliestUnconfirmed = this.getMinRemoteConfirmedTick() + 1;
 if (this.sim.tick - earliestUnconfirmed >= this.maxRollbackFrames) {
-  this.resendLatestLocalBundle(); // re-transmit last 1..10 frames to prevent stall deadlock
+  // Rotate backwards through older bundles. Re-sending only the newest one deadlocks: after a
+  // loss burst longer than one bundle, the frame the peer waits for is never sent again.
+  this.resendNextLocalBundle();
   return { advanced: false, stalled: true, tick: this.sim.tick };
 }
 
@@ -145,6 +147,8 @@ if (root) {
 - **Skipping the FNV-1a top-bit fold**: Plain 32-bit `Math.imul(h ^ word, FNV_PRIME)` never carries bit 31 back into lower bits. Two float sign flips in the same tick (`x[2] = -x[2]; x[9] = -x[9]`) XOR out to zero at bit 31 and escape detection without `m ^ (m >>> 15)`.
 - **Not rebuilding spatial hash bins deterministically at the start of every tick**: Derived spatial hash tables are excluded from snapshots for speed. Calling `restoreSnapshot()` invalidates them; if you rebuild lazily on first query instead of unconditionally at the start of every `step()`, post-rollback neighbor iteration order can drift from a clean forward run.
 - **Aliasing a shared scratch `Uint8Array` into `transport.sendInput()`**: Passing a reusable module-level buffer to an async WebSocket, WebRTC DataChannel, or jittered loopback queue lets the next 60 Hz tick overwrite queued bytes before transmission. Copy each outbound bundle (20..200 bytes) into a fresh `Uint8Array` while keeping decode buffers pre-allocated and zero-alloc.
+- **Re-sending only the newest bundle while stalled**: With 10 redundant frames, a one-way burst of 10 or more lost packets removes a frame that no later packet carries. Both peers then stall forever, each repeating a bundle the other cannot use. While stalled, step backwards through `ceil(2 * (maxRollbackFrames + inputDelay) / redundantFrames)` bundles, which covers every frame a blocked peer can miss, and start again at the newest once a tick advances.
+- **Ending the match on a predicted kill**: A rollback can undo a kill that only happened with predicted remote input. Read the match result from a tick whose inputs are all confirmed, and keep sending inputs for about 2 s afterwards so the other peer can confirm that same tick.
 - **Comparing checksums on unconfirmed speculative ticks**: Exchanging and checking hashes before all remote inputs for ticks `0..(k-1)` are confirmed produces false-positive desyncs during normal rollbacks. Emit and compare checksums strictly as the verified frontier advances (`k <= minAllConfirmed + 1`).
 - **Presentation systems ticking timers while AI is paused**: Setting `enemyAggroPaused = true` stops enemy steering and workers, yet a presentation loop that still decrements `collapseTimer` will prematurely convert PvP corpses after 0.65 s and force moving units back to `idle`. Refresh `collapseTimer >= 1.5` for collapsing corpses and re-apply `vx/vz` and `anim.state` after the presentation update.
 
