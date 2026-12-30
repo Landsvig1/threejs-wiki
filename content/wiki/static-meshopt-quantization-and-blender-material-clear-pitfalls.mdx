@@ -1,0 +1,93 @@
+---
+title: Static Meshopt quantization transforms and Blender material clear pitfalls
+summary: Avoid KHR_mesh_quantization miniature swaps on InstancedMesh and prevent Blender mesh.materials.clear() from wiping BMesh material indices during PBR baking.
+three: r188
+blender: 5.2.3
+verified: 2026-12-29
+sources:
+  - title: Khronos KHR_mesh_quantization Specification
+    url: https://github.com/KhronosGroup/glTF/tree/main/extensions/2.0/Khronos/KHR_mesh_quantization
+  - title: Blender 5.2 IDMaterials.clear API
+    url: https://docs.blender.org/api/5.2/bpy.types.IDMaterials.html#bpy.types.IDMaterials.clear
+  - title: three.js r188 InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+related: [meshopt-quantization-and-geometry-extraction, blender-5-pbr-orm-baking-and-skinning-pitfalls, draw-calls-and-instancing]
+tags: [gltf, meshopt, quantization, instancedmesh, blender, pbr, baking]
+---
+
+## Mental model
+
+Upgrading static world landmarks (gothic arches, runic obelisks, war standards) to isolated 1-draw WebP 1024px PBR GLBs compressed with `@gltf-transform/cli meshopt` introduces two silent pitfalls that pass unit smoke checks if you only inspect isolated glTF scenes:
+
+1. **`KHR_mesh_quantization` stores real-world scale on the glTF mesh node, not inside `BufferGeometry`**: When `meshopt` quantizes `POSITION` to normalized `Int16` (`[-1, 1]`), it writes the de-quantizing half-extent scale and center offset onto the glTF `Mesh` node's `scale` and `position`. Adding `gltf.scene` directly (as in a turntable viewer) renders full-size landmarks, but swapping `instancedMesh.geometry = srcMesh.geometry` discards `srcMesh.matrixWorld` and shrinks a 10.7m gothic arch into a ~0.3m unit-cube miniature on the ground.
+2. **Blender `mesh.materials.clear()` resets every `polygon.material_index` to `0`**: Even on a brand-new `bpy.data.meshes.new()` with zero materials attached, calling `obj.data.materials.clear()` after `bm.to_mesh(mesh)` walks every polygon and zeroes out all `material_index` values. Multi-zone Cycles PBR bakes then silently render every face with Material 0 (yielding `metallic_area = 0.0%` and blank emissive maps).
+
+## In code (r188)
+
+### 1. Bake `KHR_mesh_quantization` node transforms and preserve `tangent` before swapping onto `InstancedMesh`
+
+Route static Meshopt GLB extraction through `AssetLoader.extractGeometry()`, keeping `tangent` alongside `position`, `normal`, and `uv` so MikkTSpace normal maps stay crisp while `srcMesh.matrixWorld` is baked into `Float32BufferAttribute`s:
+
+```ts
+// Inside AssetLoader.extractGeometry(): preserve MikkTSpace tangent vec4 alongside position/normal/uv
+const keep = new Set(['position', 'normal', 'tangent', 'uv', 'uv1', 'color']);
+// Dequantize normalized Int16/Uint16 attributes to Float32, then apply node matrixWorld:
+// g.applyMatrix4(localMat); // r188 transforms position, normal, and tangent.xyz cleanly
+
+export function extractTrackDWorldAsset(
+  gltfRoot: THREE.Object3D,
+  assets: AssetLoader,
+  registerMaterial?: (mat: THREE.Material, options?: PatchMaterialOptions) => void,
+  patchOptions?: PatchMaterialOptions
+): { geometry: THREE.BufferGeometry; material: THREE.MeshStandardMaterial } | null {
+  let srcMesh: THREE.Mesh | null = null;
+  gltfRoot.traverse((obj) => {
+    if (!srcMesh && obj instanceof THREE.Mesh && obj.geometry) {
+      srcMesh = obj;
+    }
+  });
+  if (!srcMesh) return null;
+
+  const rawMat = Array.isArray((srcMesh as THREE.Mesh).material)
+    ? (srcMesh as THREE.Mesh).material[0]
+    : (srcMesh as THREE.Mesh).material;
+  if (!(rawMat instanceof THREE.MeshStandardMaterial)) return null;
+
+  const bakedGeo = assets.extractGeometry(gltfRoot);
+  if (!bakedGeo) return null;
+
+  const clonedMat = rawMat.clone();
+  clonedMat.userData.__enginePatched = false;
+  if (clonedMat.aoMap) {
+    clonedMat.aoMap.channel = 0; // Track D single-atlas ORM shares UV0, not legacy UV1
+    clonedMat.aoMapIntensity = 1.0;
+  }
+  clonedMat.needsUpdate = true;
+  registerMaterial?.(clonedMat, patchOptions);
+
+  return { geometry: bakedGeo, material: clonedMat };
+}
+```
+
+### 2. Preserve `BMesh` per-face material indices and flat/smooth normals in Blender 5.2
+
+Create each architectural element in an isolated `tmp = bmesh.new()` so beveled stone blocks stay crisp (`smooth = False`) while curved shafts, horns, and wind-billowed cloth stay silky (`smooth = True`), then append materials without calling `mesh.materials.clear()`:
+
+```python
+def assign_procedural_materials(obj: bpy.types.Object, mats: list[bpy.types.Material]) -> None:
+    # Fresh bpy.data.meshes.new() already has 0 slots.
+    # Calling obj.data.materials.clear() after bm.to_mesh(mesh) resets every polygon.material_index to 0!
+    for m in mats:
+        obj.data.materials.append(m)
+```
+
+## Pitfalls
+
+- **Turntable passes while live world shrinks to 30cm**: A turntable harness loads `gltf.scene` directly (keeping `srcMesh.scale`), whereas `WorldBuilder` and `GamePart` swap `geometry` onto existing `Mesh` / `InstancedMesh` nodes. Always assert real-world meter `boundingBox` dimensions (`size.y >= expectedHeight`) in both unit tests and Playwright visual gates after swapping geometry.
+- **UV1 `aoMap.channel = 1` clobbering UV0 single-atlas ORM**: Legacy dual-UV meshes store tiled stone UVs on `uv` and baked AO on `uv1`. Single-atlas Track D PBR GLBs pack `Albedo`, `Normal`, `ORM`, and `Emissive` on `uv0`; always keep `mat.aoMap.channel = 0` on Track D materials.
+- **Exponential fog washing out tall architectural assets in Turntable views**: Fixed `FogExp2(color, 0.055)` tuned for 2m characters washes out a 10.7m gothic arch viewed from 16m away (`exp(-(16 * 0.055)^2) ~ 0.46`). Scale studio fog density inversely with `assetSpan` (`Math.min(0.055, 0.24 / Math.max(4.4, assetSpan))`).
+- **Missing `metallic_area` sanity check in bake logs**: Logging `metallic_area_pct` right after `bake_pbr_texture_set()` caught the `mesh.materials.clear()` bug immediately (`0.0%` vs `9.7% - 27.3%`). Always verify metallic and emissive coverage after structural bmesh changes.
+
+## Version notes
+
+- Verified on Three.js `r188`, Blender `5.2.3 LTS`, and `@gltf-transform/cli` Meshopt (`EXT_meshopt_compression` + `KHR_mesh_quantization` + `EXT_texture_webp` + `KHR_materials_emissive_strength`) across `NorthernArchGate` (12,252 tris, 845 KB), `CairnObelisk` (9,444 tris, 681 KB), and `WarcampBanner` (7,116 tris, 698 KB) rendered live via `InstancedMesh` at 174 draw calls / 60 FPS in Chromium WebGL2.
