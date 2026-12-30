@@ -1,0 +1,165 @@
+---
+title: Invisible SkinnedMesh matrix bloat and far-tier SoA crowd fast paths
+summary: Detach pooled SkinnedMesh rigs from the Three.js scene graph and route far/culled crowds onto an SoA fast path to cut 2,155-unit CPU sim from 30ms to 2.6ms.
+three: r188
+verified: 2026-12-30
+sources:
+  - title: Three.js r188 Object3D.updateMatrixWorld traversal
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Object3D.js
+  - title: Three.js r188 WebGLRenderer.render scene matrix update
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+  - title: Three.js r188 InstancedMesh
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+related:
+  - three-tier-crowd-lod-and-gltf-emissive-pitfall
+  - draw-calls-and-instancing
+  - octahedral-impostors-and-vat
+tags:
+  - crowd-rendering
+  - performance
+  - scene-graph
+  - skinned-mesh
+  - soa
+  - spatial-hash
+---
+
+## Mental model
+
+Solving GPU draw calls with a 3-tier crowd renderer (`SkinnedMesh` near rigs + `BatchedMesh` mid proxies + `InstancedMesh` octahedral impostors) is only half of scaling to 2,000-5,000 active units at 60 FPS. Once draw calls are down to ~200, two CPU bottlenecks dominate frame time:
+
+1. **Invisible `SkinnedMesh` armatures still traverse `Object3D.updateMatrixWorld()`**: In Three.js r188, `WebGLRenderer.render(scene, camera)` calls `scene.updateMatrixWorld()` unconditionally before culling (`scene.matrixWorldAutoUpdate === true`), and `Object3D.updateMatrixWorld()` recurses through EVERY child regardless of `object.visible`. Spawning 2,155 rigged crowd units (~22 bones each = ~47,000 `Bone` nodes) and hiding distant ones with `root.visible = false` saves GPU draw calls, yet still burns **13.9 ms/frame** on CPU matrix-world traversal across the main pass and planar water reflection pass (plus a ~400 ms spawn spike).
+2. **Per-unit JS gameplay loops on far/culled crowds**: When 92% of units are rendered straight from typed-array Structure-of-Arrays (`UnitStore`) buffers by `ImpostorCrowdSystem`, running 60 Hz animation mixers, analytical FBM terrain height lookups, health bars, contact shadows, and O(N) wide target scans for all 2,155 JS unit objects consumes another **13 ms/frame**.
+
+The fix combines **lazy rig pooling with `removeFromParent()`** and a **pure SoA fast path for far/culled tiers**:
+
+- Never instantiate `SkinnedMesh` or procedural rigs on spawn once the near-tier hero budget (`<= 12` crowd rigs + pinned bosses/lieutenants) is full. Attach rigs lazily when a unit enters Tier 0 (`near`), and detach them with `root.removeFromParent()` into a small per-species pool (capped at ~18) when leaving Tier 0 so `crowdRigsGroup.children.length` never exceeds `maxNearRigs`.
+- Keep Tier 0 (`near`, `<= 12`), Tier 1 (`mid`, `<= 140`), and priority heroes (Bosses, Lieutenants, protected companions) on full 60 Hz simulation.
+- Route Tier 2 (`far`) and Tier 3 (`culled`) units onto an 8-bucket staggered combat/steering cadence (~7.5-10 Hz). On the 7 non-bucket frames, visible `far` impostors dead-reckon directly inside typed arrays (`UnitStore.x/y/z`) using O(1) walkability and a lazy bilinear terrain height cache; off-screen `culled` units skip dead-reckoning entirely and integrate their full accumulated `unitDt` on their bucket frame.
+- Maintain separate per-faction spatial hash heads (`cellHeadUndead`, `cellHeadLiving`) with expanding Chebyshev ring queries so target acquisition never traverses thousands of friendly units in the same cluster.
+
+## In code (r188)
+
+### 1. Lazy near-tier rig pool with scene-graph detachment
+
+```ts
+const MAX_POOLED_RIGS = 18;
+const skinnedRigPool = new Map<string, SkinnedRigInstance[]>();
+let pooledCount = 0;
+
+function acquireNearRig(u: CombatUnit, targetGroup: THREE.Group): void {
+  if (u.skinnedRig) {
+    if (u.skinnedRig.root.parent !== targetGroup) targetGroup.add(u.skinnedRig.root);
+    u.skinnedRig.root.visible = true;
+    return;
+  }
+  const bucket = skinnedRigPool.get(u.species);
+  let inst = bucket && bucket.length > 0 ? bucket.pop()! : null;
+  if (inst) {
+    pooledCount--;
+    inst.update(0.2); // clear leftover hit-flash from previous owner
+    inst.setFactionAppearance(u.faction);
+    inst.play(u.anim.speedRatio > 0.15 ? 'run' : 'idle', { fadeDuration: 0, forceRestart: true });
+  } else {
+    inst = skinnedHeroLib.instantiate(u.species, { faction: u.faction, scale: u.visualScale });
+  }
+  inst.root.scale.setScalar(u.visualScale);
+  inst.root.position.set(u.x, u.y, u.z);
+  inst.root.rotation.set(0, u.yaw, 0);
+  inst.root.visible = true;
+  targetGroup.add(inst.root);
+  u.skinnedRig = inst;
+}
+
+function releaseRigToPool(u: CombatUnit): void {
+  if (!u.skinnedRig) return;
+  const inst = u.skinnedRig;
+  u.skinnedRig = undefined;
+  inst.root.visible = false;
+  // Critical: removeFromParent() excludes the 22-bone armature from scene.updateMatrixWorld()
+  inst.root.removeFromParent();
+  if (pooledCount < MAX_POOLED_RIGS) {
+    const bucket = skinnedRigPool.get(inst.heroId) ?? [];
+    bucket.push(inst);
+    skinnedRigPool.set(inst.heroId, bucket);
+    pooledCount++;
+  } else {
+    inst.dispose();
+  }
+}
+```
+
+### 2. Pure SoA 8-bucket fast path for far and culled tiers
+
+```ts
+const FAR_STAGGER_MASK = 7; // 8 buckets (~7.5-10 Hz at 60 FPS)
+
+for (let slot = store.count - 1; slot >= 0; slot--) {
+  const tier = slotTier[slot]; // 0=culled, 1=near, 2=mid, 3=far
+  const isPriority = (store.flags[slot] & PRIORITY_SIM_FLAGS) !== 0;
+
+  if (!isPriority && (tier === 0 || tier === 3)) {
+    if (((store.ids[slot] + tick) & FAR_STAGGER_MASK) !== 0) {
+      // Non-bucket frame: pure typed-array dead-reckoning for visible far impostors only
+      if (tier === 3 && store.state[slot] === STATE_ALIVE) {
+        const vx = store.vx[slot];
+        const vz = store.vz[slot];
+        if (vx * vx + vz * vz > 1e-4) {
+          const nx = store.x[slot] + vx * dt;
+          const nz = store.z[slot] + vz * dt;
+          if (flowNav.isReachable(nx, nz)) {
+            store.x[slot] = nx;
+            store.z[slot] = nz;
+            store.y[slot] = sampleCachedGroundHeight(nx, nz);
+            slotSoaDirty[slot] = 1;
+          }
+        }
+      }
+      continue;
+    }
+
+    // Bucket frame (1 of 8): sync dirty SoA coords, run targeting/combat/steering.
+    // Visible far units advance position by frameDt (they already dead-reckoned 7 frames);
+    // culled units advance position by full accumulated unitDt.
+    const moveDt = tier === 3 ? dt : unitDt;
+    stepFarTierBucket(slotToUnit[slot], slot, moveDt, unitDt);
+    continue;
+  }
+
+  // Near (<= 12), Mid (<= 140), and priority heroes remain at full 60 Hz fidelity.
+  stepFullFidelityUnit(slotToUnit[slot], slot, dt);
+}
+```
+
+### 3. Per-faction spatial hash bins with expanding Chebyshev rings
+
+```ts
+// Searching only the opposite faction's hash table avoids scanning 1,400+ friendly slots
+// when an army stands in a tight cluster far from enemies.
+const heads = factionFilter === FACTION_LIVING ? cellHeadLiving : cellHeadUndead;
+let stopRing = Math.ceil(hashRadius * invCellSize);
+
+for (let ring = 0; ring <= stopRing; ring++) {
+  // Visit perimeter cells of Chebyshev ring `ring` around (centerCx, centerCz)
+  scanRingCells(ring, heads, nextFactionInCell);
+  if (bestSlot >= 0) {
+    // Guaranteed exact: no cell outside ceil(sqrt(bestDistSq) / cellSize) can be closer
+    stopRing = Math.min(stopRing, Math.ceil(Math.sqrt(localBestDistSq) * invCellSize));
+  }
+}
+```
+
+## Pitfalls
+
+- **Assuming `object.visible = false` stops `scene.updateMatrixWorld()`**: In Three.js r188, `Object3D.updateMatrixWorld()` never checks `this.visible`. Leaving 2,160 invisible 22-bone `SkinnedMesh` hierarchies attached to the scene costs ~7 ms per render pass (~14 ms with a planar reflection pass) in pure JS matrix math. Detach pooled rigs with `removeFromParent()`.
+- **Passing full staggered `unitDt` to position integration for dead-reckoning impostors**: If visible `far` units advance by `dt` on the 7 non-bucket frames and also advance by `8 * dt` on their bucket frame, far-tier armies march at ~1.88x speed compared to near/mid units. Use `moveDt = frameDt` for dead-reckoned `far` units and `moveDt = unitDt` for skipped `culled` units, while advancing timers and cooldowns by `unitDt` for both.
+- **Skipping windup duration on staggered direct attacks**: Resolving a staggered far-tier melee/ranged attack immediately without adding `windupDuration` to `attackCooldown` inflates far-tier DPS compared to 60 Hz units. Set cooldown to `(attackCooldown + windupDuration) / atkSpeedMult`.
+- **Invalidating spatial hash bins on `markSlotCollapsing()`**: Setting `binsReady = false` when a unit dies mid-frame without moving slot indices triggers a full 2,000-5,000 unit `buildSpatialBins()` rebuild on every single kill inside `updateUnits()`. Check `state[j] !== STATE_COLLAPSING` inside neighbor loops instead, and only invalidate bins on `spawn`, swap-remove `despawn`, or `clear`.
+- **Shared-faction spatial hash traversal + wide-radius fallback**: When `maxRadius > binCellSize * 4.5` (e.g. 26-85m aggro on 5m cells), bypassing the spatial hash causes O(N^2) scans across 2,000+ units; conversely, scanning a single shared hash bucket forces undead units to inspect hundreds of allied slots before discovering zero enemies nearby. Partition spatial hash heads by faction, probe expanding local rings first, and cache per-unit `nextRetargetTick` (reset on spawn, damage, conversion, or stance change).
+
+## Version notes
+
+- Verified on Three.js `r188` in headless Chromium WebGL2 (`ANGLE/Metal`, macOS) on GP-05 Sunlit Bastion (**2,155 active units**) and a **4,790-unit** stress test:
+  - `scene.updateMatrixWorld`: **13.90 ms -> 0.14 ms** (101x faster) after detaching pooled rigs (`crowdRigsGroup.children.length`: **2,160 -> 12**).
+  - GP-05 main-thread `cpuSimMs`: **30.05 ms -> 2.64 ms**; `cpuRenderMs`: **7.49 ms -> 1.40 ms**; `CombatSystem.update`: **13.06 ms -> 1.77 ms**.
+  - GP-05 reinforcement wave spawn spike: **40.0 ms -> 0.5 ms**; initial spawn: **404.1 ms -> 168.5 ms**.
+  - 4,790-unit stress test: spawning 2,656 extra units took **4.6 ms**, sustaining **2.85 ms** `cpuSimMs` at **57 FPS** / **203 draw calls**.
