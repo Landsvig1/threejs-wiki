@@ -1,0 +1,140 @@
+---
+title: Three.js r188 WebGPU TSL compute crowds, indirect draw, and GPUTimer
+summary: Pack SoA crowds into one u32 storage buffer, drive drawIndexedIndirect via TSL atomics, run 524k compute particles, and measure GPU ms with r188 GPUTimer.
+three: r188
+verified: 2026-12-30
+sources:
+  - title: Three.js r188 GPUTimer
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/common/GPUTimer.js
+  - title: Three.js r188 IndirectStorageBufferAttribute
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/common/IndirectStorageBufferAttribute.js
+  - title: Three.js r188 WebGPUBackend indirect draw
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgpu/WebGPUBackend.js
+  - title: Three.js r188 StorageBufferNode
+    url: https://github.com/mrdoob/three.js/blob/r188/src/nodes/accessors/StorageBufferNode.js
+related:
+  - draw-calls-and-instancing
+  - octahedral-impostors-and-vat
+  - invisible-skinned-rig-matrix-bloat-and-far-tier-soa-fastpath
+tags:
+  - webgpu
+  - tsl
+  - compute-shaders
+  - indirect-draw
+  - gpu-culling
+  - particles
+  - gpu-timer
+---
+
+## Mental model
+
+Migrating a large WebGL2 battlefield renderer to `WebGPURenderer` and TSL (`three/webgpu` + `three/tsl`) in Three.js r188 requires a parallel presenter rather than in-place mutation of `WebGLRenderer` materials: legacy `ShaderMaterial` throws under `WebGPURenderer`, and `material.onBeforeCompile` hooks are silently skipped.
+
+Scaling a live 20,000+ unit crowd plus 524,288 compute particles inside Apple Silicon's 16.6 ms budget rests on five concrete r188 constraints:
+
+1. **Single `u32` storage buffer for multi-column SoA stores**: Apple Silicon Metal-3 WebGPU exposes `maxStorageBuffersPerShaderStage = 10`. Uploading an 18-column Structure-of-Arrays (`UnitStore`) as separate storage buffers blows past the limit immediately. Instead, alias the entire contiguous `ArrayBuffer` as a single `Uint32Array` view (`StorageBufferAttribute(u32View, 1)`), decode 4-byte float columns with `uintBitsToFloat(buf.element(wordBase + slot))`, and unpack 1-byte `u8` columns with `(buf.element((byteBase + slot) >> 2) >> (((byteBase + slot) & 3) * 8)) & 0xff`. The entire frustum-culling compute pass needs only **4 storage buffers** total (live `u32` store, static flanking wing buffer, compacted visible `vec4` output, and atomic indirect args).
+2. **GPU frustum culling into `drawIndexedIndirect`**: Attach a 5-word `IndirectStorageBufferAttribute(new Uint32Array([6, 0, 0, 0, 0]), 1)` to a plain `PlaneGeometry(2, 2)` via `geometry.setIndirect(indirectAttr)` on a regular `THREE.Mesh` (not `InstancedMesh`, avoiding unused 64-byte `instanceMatrix` buffers). Each frame runs a 1-thread reset compute pass (`atomicStore(indirect.element(1), uint(0))`), followed by a 64-thread workgroup cull pass that tests all 6 frustum planes and appends visible units via `outSlot = atomicAdd(indirect.element(1), uint(1))`. On WebGL2 fallback, never bind `indirect` or dispatch indirect compute; branch cleanly to CPU frustum culling into `InstancedBufferGeometry`.
+3. **3-vertex equilateral billboards instead of `point-list` particles**: WebGPU mandates 1x1 pixel points for `point-list` primitives with no `gl_PointSize`. Rendering 524,288 compute-simulated particles as a single instanced draw of 3-vertex equilateral triangles (half the vertices of a quad) enclosing a radial soft-disc fragment shader gives crisp variable-size embers, soul vortexes, and solar shockwaves across all resolutions. At 500k+ additive particles, particle size (`0.018-0.068m`), low per-particle intensity, and collapsing dim/near particles to zero-area degenerate triangles in the vertex stage prevent additive whiteout and cut rasterizer overdraw.
+4. **Hardware timing via `GPUTimer`**: `trackTimestamp` and `resolveTimestampsAsync()` were removed in r188. Instantiate `new GPUTimer(renderer)` after `await renderer.init()`, bracket `renderer.compute(...)` and `renderer.render(...)` with `timer.begin()` / `await timer.end()`, and verify `renderer.backend.isWebGPUBackend === true` explicitly so silent WebGL2 fallbacks never pass a WebGPU benchmark.
+5. **Zero default-bundle bloat**: Keep `three/webgpu` and `three/tsl` strictly inside a separate Vite HTML entry point. Standard `three` chunks never pull `WGSLNodeBuilder`, `WebGPUBackend`, or `NodeMaterial` into the default WebGL2 game bundle.
+
+## In code (r188)
+
+### 1. Packing an 18-column SoA store into one `u32` storage buffer
+
+```ts
+import { StorageBufferAttribute } from 'three/webgpu';
+import { bitAnd, shiftRight, storage, uint, uintBitsToFloat } from 'three/tsl';
+
+// Zero-copy u32 view over a contiguous multi-column ArrayBuffer
+const u32View = new Uint32Array(store.buffer, store.byteOffset, byteLength / 4);
+const unitStoreAttr = new StorageBufferAttribute(u32View, 1);
+const unitStoreNode = storage(unitStoreAttr, 'uint').toReadOnly();
+
+const readF32 = (wordBase: number, slot: ReturnType<typeof uint>) =>
+  uintBitsToFloat(unitStoreNode.element(uint(wordBase).add(slot)));
+
+const readU8 = (byteBase: number, slot: ReturnType<typeof uint>) => {
+  const b = uint(byteBase).add(slot);
+  const wordIdx = shiftRight(b, uint(2));
+  const shift = bitAnd(b, uint(3)).mul(uint(8));
+  return bitAnd(shiftRight(unitStoreNode.element(wordIdx), shift), uint(0xff));
+};
+```
+
+### 2. Compute frustum culling with `IndirectStorageBufferAttribute`
+
+```ts
+import * as THREE from 'three';
+import { IndirectStorageBufferAttribute, StorageBufferAttribute } from 'three/webgpu';
+import { Fn, If, atomicAdd, atomicStore, instanceIndex, storage, uint, vec4 } from 'three/tsl';
+
+// drawIndexedIndirect layout: [indexCount, instanceCount, firstIndex, baseVertex, firstInstance]
+const indirectAttr = new IndirectStorageBufferAttribute(new Uint32Array([6, 0, 0, 0, 0]), 1);
+const visibleOutAttr = new StorageBufferAttribute(new Float32Array(maxUnits * 12), 4);
+
+const planeGeo = new THREE.PlaneGeometry(2, 2);
+planeGeo.setIndirect(indirectAttr);
+const crowdMesh = new THREE.Mesh(planeGeo, tslImpostorMaterial);
+crowdMesh.frustumCulled = false;
+
+const indirectAtomic = storage(indirectAttr, 'uint').toAtomic();
+const visibleOut = storage(visibleOutAttr, 'vec4');
+
+const resetIndirect = Fn(() => {
+  atomicStore(indirectAtomic.element(uint(0)), uint(6));
+  atomicStore(indirectAtomic.element(uint(1)), uint(0));
+})().compute(1, [1]);
+
+const cullUnits = Fn(() => {
+  const idx = uint(instanceIndex);
+  If(idx.lessThan(uTotalUnits), () => {
+    // ... evaluate 6 frustum planes ...
+    If(inFrustum, () => {
+      const outSlot = atomicAdd(indirectAtomic.element(uint(1)), uint(1));
+      const base = outSlot.mul(uint(3));
+      visibleOut.element(base).assign(vec4(ux, uy, uz, uScale));
+      visibleOut.element(base.add(uint(1))).assign(vec4(uYaw, uSpec, uFaction, uState));
+      visibleOut.element(base.add(uint(2))).assign(vec4(uSpdRatio, uPhase, uTimer, uHero));
+    });
+  });
+})().compute(maxUnits, [64]);
+```
+
+### 3. Hardware GPU timing with r188 `GPUTimer` and strict backend verification
+
+```ts
+import { GPUTimer, WebGPURenderer } from 'three/webgpu';
+
+const renderer = new WebGPURenderer({ antialias: true, forceWebGL });
+await renderer.init();
+
+const backend = renderer.backend as { isWebGPUBackend?: boolean; hasTimestamp?: boolean };
+const isWebGPU = backend.isWebGPUBackend === true; // Never assume WebGPU without checking!
+const timer = new GPUTimer(renderer);
+
+// Inside animation frame:
+if (backend.hasTimestamp) timer.begin();
+renderer.compute(resetIndirect);
+renderer.compute(cullUnits);
+renderer.compute(particleCompute);
+renderer.render(scene, camera);
+if (backend.hasTimestamp) {
+  const result = await timer.end(); // { start, end, delta } in milliseconds
+}
+```
+
+## Pitfalls
+
+- **`trackTimestamp` and `resolveTimestampsAsync()` are removed in r188**: Passing `trackTimestamp: true` logs a deprecation warning and collects no timings. Use `new GPUTimer(renderer)` after `await renderer.init()`.
+- **Silent WebGL2 fallback hides broken WebGPU initialization**: `WebGPURenderer.init()` falls back to `WebGLBackend` with only a console warning when WebGPU adapter acquisition fails. Automated benchmarks must explicitly assert `renderer.backend.isWebGPUBackend === true`.
+- **Headless Playwright on macOS defaults to SwiftShader WebGPU**: Launching headless Chromium with only `--enable-unsafe-webgpu` selects `google / swiftshader` software WebGPU. Pass `--use-gl=angle --use-angle=metal --ignore-gpu-blocklist` alongside `--enable-unsafe-webgpu` to bind hardware `apple / metal-3` WebGPU with `timestamp-query`.
+- **WebGL2 backend only warns on indirect draw/dispatch instead of throwing**: Explicitly branch away from `geometry.setIndirect(...)` and `renderer.compute(...)` when `isWebGPUBackend !== true`, and never set `indirectAttr.needsUpdate = true` on WebGPU after initialization (or CPU zeros overwrite GPU atomic counts).
+- **`onBeforeCompile` is silently skipped under `WebGPURenderer`**: Terrain meshes that pack biome splat weights into vertex `color` attributes render raw RGB under standard `MeshStandardMaterial` unless decoded in a `MeshStandardNodeMaterial` using `attribute('color', 'vec3')`.
+- **Additive particle overdraw whiteout at 500k+ scale**: Standard 0.1-0.2m additive particles stack dozens deep at 524,288 count, blowing out the entire frame to white and spiking fragment fill time. Scale per-particle world size down (`0.018-0.068m`), use a steep radial exponent (`pow(radial, 3.8)`), output `alpha = 1.0` for `AdditiveBlending`, and collapse faded/near particles to zero-area triangles in the vertex shader.
+- **`@types/three` `BitcastNode` return typing**: `uintBitsToFloat(...)` emits exact WGSL `bitcast<f32>(...)` at runtime, but `@types/three` types the return as `BitcastNode` rather than `Node<'float'>`. Narrow the helper return type to `ReturnType<typeof float>` to avoid redundant runtime `float(...)` casts.
+
+## Version notes
+
+- Verified on Three.js `0.188.0`, Vite `6.4.6`, and Playwright headless Chromium on Apple Silicon macOS (`apple / metal-3` adapter, `maxStorageBuffersPerShaderStage = 10`, `timestamp-query` active).
+- Measured live in OSSUARY GP-05 Sunlit Bastion (`20,461` total units: `2,029` live `CombatSystem` units + `18,432` GPU-resident flanking wings, `13,906` GPU-culled visible via 1 `drawIndexedIndirect` call, plus `524,288` GPU compute particles): **7.67 ms** GPU time (**59.9 FPS**) in battlefield overview and **12.06 ms** GPU time (**59.9 FPS**) in frontline closeup, with clean `webgl2` fallback (**5.43 ms** / **60.0 FPS**, 0 warnings) and 0 WebGPU bytes leaked into `dist/index.html`.

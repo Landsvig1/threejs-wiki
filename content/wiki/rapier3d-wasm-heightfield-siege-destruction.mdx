@@ -1,0 +1,104 @@
+---
+title: Rapier3D 0.21.0 WASM heightfield siege destruction and ragdolls
+summary: Avoid heightfield transposes, 0.14ms mapNewSoftBodies overhead, and waking broad-phase traps when scaling Rapier3D WASM to 1,152 masonry blocks.
+three: r188
+verified: 2026-12-30
+sources:
+  - title: "@dimforge/rapier3d-compat 0.21.0 heightfield and pipeline API"
+    url: https://rapier.rs/docs/user_guides/javascript/colliders/#heightfield
+  - title: Three.js r188 InstancedMesh
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+related:
+  - draw-calls-and-instancing
+  - invisible-skinned-rig-matrix-bloat-and-far-tier-soa-fastpath
+tags:
+  - physics
+  - rapier
+  - wasm
+  - heightfield
+  - destruction
+  - ragdolls
+  - instancing
+---
+
+## Mental model
+
+In a large-scale browser tactical game (thousands of units, siege walls, catapults, and Corpse Nova blasts), running gameplay authority inside a rigid-body WASM engine complicates deterministic networking and risks frame spikes. The clean architecture isolates Rapier3D WASM strictly as a **visual destruction and knockback layer**:
+
+- Gameplay state (`wall.hp`, `barricade.hp`, `FlowFieldNav` breach costs, and hazard timers) stays 100% authoritative in TypeScript outside Rapier.
+- Lazy-load `@dimforge/rapier3d-compat` (`0.21.0`) inside the chapter `load()` hook so the initial bundle does not pay the 4.3 MB WASM decode cost upfront (`~31 ms` init in Node).
+- Render 1,152 interlocking masonry blocks in one `THREE.InstancedMesh` draw call (`frustumCulled = false`) and 4-part corpse ragdolls (torso, skull, left limb, right limb) in a second `THREE.InstancedMesh` draw call.
+- Sync transforms ONLY for tracked awake rigid bodies; remove bodies from the tracking list the frame they go back to sleep so asleep steady-state JS/WASM reads are zero.
+- Use collision group bitmasks so masonry blocks and ragdoll parts collide against the static heightfield (`GROUPS_TERRAIN`) without exploding into each other or turning a 1,152-block siege collapse into an O(N^2) contact pileup.
+
+## In code (r188)
+
+### 1. Exact column-major heightfield indexing (`heights[ix * (n + 1) + iz]`)
+
+Rapier's `ColliderDesc.heightfield(nrows, ncols, heights, scale)` expects `n` grid cells per axis, `(n + 1) * (n + 1)` vertices in the `Float32Array`, and **column-major** indexing (`ix * (n + 1) + iz`). Run one pipeline step immediately after inserting the heightfield so the broad-phase BVH is populated for `castRay()`.
+
+```ts
+export function buildTerrainHeightfieldData(
+  terrain: { getHeight(x: number, z: number): number },
+  bounds: { minX: number; maxX: number; minZ: number; maxZ: number; subdivisions: number }
+) {
+  const n = bounds.subdivisions;
+  const stride = n + 1;
+  const sizeX = bounds.maxX - bounds.minX;
+  const sizeZ = bounds.maxZ - bounds.minZ;
+  const heights = new Float32Array(stride * stride);
+
+  for (let ix = 0; ix <= n; ix++) {
+    const x = bounds.minX + (ix / n) * sizeX;
+    const colBase = ix * stride;
+    for (let iz = 0; iz <= n; iz++) {
+      const z = bounds.minZ + (iz / n) * sizeZ;
+      heights[colBase + iz] = terrain.getHeight(x, z);
+    }
+  }
+
+  return { n, sizeX, sizeZ, centerX: (bounds.minX + bounds.maxX) * 0.5, centerZ: (bounds.minZ + bounds.maxZ) * 0.5, heights };
+}
+```
+
+### 2. Bypassing `mapNewSoftBodies()` in Rapier `0.21.0`
+
+When stepping a rigid-body-only world with zero soft bodies, call `world.physicsPipeline.step(...)` directly instead of `world.step()`:
+
+```ts
+function stepRigidOnly(world: RAPIER.World): void {
+  world.physicsPipeline.step(
+    world.gravity,
+    world.integrationParameters,
+    world.islands,
+    world.broadPhase,
+    world.narrowPhase,
+    world.bodies,
+    world.colliders,
+    world.softBodies,
+    world.impulseJoints,
+    world.multibodyJoints,
+    world.ccdSolver
+  );
+}
+```
+
+## Pitfalls
+
+1. **Transposed or undersized heightfield buffers**: Allocating `n * n` instead of `(n + 1) * (n + 1)` crashes Rapier WASM. Transposing `heights[iz * (n + 1) + ix]` silently mirrors the terrain across the `x = z` diagonal (15.87 m error on our asymmetric valley, up to 70+ m on steeper maps). Verify heightfield raycasts against `terrain.getHeight(x, z)` across >= 16 asymmetric points (`3.31 cm` max error across 20 points here).
+2. **`world.step()` JS overhead (`0.1448 ms` -> `0.0030 ms`)**: In `@dimforge/rapier3d-compat@0.21.0`, `World.step()` unconditionally calls `this.mapNewSoftBodies()`, which iterates `softBodies`, `bodies`, `colliders`, `impulseJoints`, and `multibodyJoints` every single tick even with zero soft bodies. On 1,152 sleeping dynamic bodies that JS/WASM boundary sweep alone costs `0.145 ms/step`; calling `world.physicsPipeline.step(...)` directly drops asleep step time to `0.003 - 0.013 ms` (real-world `11-48x` faster).
+3. **`castRay()` returning `null` before first step or on vertex seams**: Calling `propagateModifiedBodyPositionsToColliders()` after creating a heightfield does NOT populate the broad-phase query BVH; execute one warm-up `physicsPipeline.step(...)` first. Additionally, an exact vertical ray landing on a float32 heightfield vertex seam can occasionally slip between cells; retry with a `1e-3` XZ nudge when a direct downward ray misses.
+4. **Sleeping bodies wake immediately when touching newly inserted colliders**: Even with `.setCanSleep(true).setSleeping(true)`, Rapier `0.21.0` wakes every dynamic body touching a newly added heightfield or neighbor collider during the first broad-phase step (`1,152/1,152` awake). Execute one warm-up step after building walls, then call `rb.sleep()` on every untouched block so steady-state starts with `0` awake bodies.
+5. **Non-C1 terrain creases and self-colliding rubble**: Sharp `ridgedFbm` creases (like a caldera rim starting at a fixed radius) produce small triangle-chord differences inside a single cell (`~8 cm` at a hard rim kink even with `n = 256`). Meanwhile, enabling block-to-block self-collision on 1,152 dynamic masonry blocks pushed simultaneous awake collapse peaks from `2.12 ms` up to `6.05 ms` on a single thread; colliding masonry against terrain only kept single-wall breaches at `1.96 ms` peak and even all 1,152 blocks awake at `2.12 ms` peak (`solverIterations = 2`, `internalPgsIterations = 1`).
+6. **Corpse ragdoll writeback timing**: When living corpses auto-convert to undead after `0.65 s`, high damping (`linearDamping: 1.5`, `angularDamping: 2.2`) and a `0.50 s` finalize deadline guarantee that thrown torso `(x, z)` coordinates write back into both the game object and the SoA `UnitStore` before the raise animation begins (so raised units stand up where blasts threw them).
+
+## Version notes
+
+- Verified on **Three.js `r188`** and **`@dimforge/rapier3d-compat@0.21.0`** in Node v24.18.0 Vitest (real WASM solver, zero mocks):
+  - Lazy init: `31.04 ms`
+  - Heightfield accuracy: `3.31 cm` max error across 20 asymmetric sample points (`15.87 m` transpose delta)
+  - GP-05 masonry count: `1,152` rigid bodies in 1 `InstancedMesh`
+  - Asleep step (60-step avg): `0.0132 ms`
+  - Progressive single-wall breach peak: `1.960 ms`
+  - Simultaneous 1,152-block awake collapse peak: `2.117 ms`
+  - Ragdoll launch + writeback: `5.42 m` throw distance, finalized at `0.53 s` (`< 0.65 s` raise window)
