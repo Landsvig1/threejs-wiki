@@ -1,27 +1,27 @@
 ---
 title: Post-processing
 summary: Building an EffectComposer chain with RenderPass, bloom, anti-aliasing and OutputPass, with HDR targets, resizing and per-pass cost.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 examples/jsm/postprocessing/EffectComposer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/EffectComposer.js
-  - title: three.js r187 examples/jsm/postprocessing/OutputPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js
-  - title: three.js r187 examples/jsm/postprocessing/UnrealBloomPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/UnrealBloomPass.js
-  - title: three.js r187 examples/jsm/postprocessing/RenderPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/RenderPass.js
-  - title: three.js r187 examples/jsm/postprocessing/SMAAPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/SMAAPass.js
-  - title: three.js r187 examples/jsm/postprocessing/FXAAPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/FXAAPass.js
-  - title: three.js r187 src/renderers/webgl/WebGLOutput.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLOutput.js
-  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r188 examples/jsm/postprocessing/EffectComposer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/EffectComposer.js
+  - title: three.js r188 examples/jsm/postprocessing/OutputPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/OutputPass.js
+  - title: three.js r188 examples/jsm/postprocessing/UnrealBloomPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/UnrealBloomPass.js
+  - title: three.js r188 examples/jsm/postprocessing/RenderPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/RenderPass.js
+  - title: three.js r188 examples/jsm/postprocessing/SMAAPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/SMAAPass.js
+  - title: three.js r188 examples/jsm/postprocessing/FXAAPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/FXAAPass.js
+  - title: three.js r188 src/renderers/webgl/WebGLOutput.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLOutput.js
+  - title: three.js r188 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
 related: [tone-mapping, color-management, draw-calls-and-instancing, renderer-setup, disposal-and-memory]
 tags: [post-processing, rendering]
 ---
@@ -35,7 +35,7 @@ Two rules shape everything:
 1. **Inside the chain, values are linear and HDR.** The composer's default targets use `HalfFloatType`, so brightness above 1.0 survives between passes. That is what lets bloom pick out genuinely bright pixels.
 2. **Conversion to display happens once, at the end.** Offscreen rendering does not tone-map: in `WebGLPrograms` a material gets the renderer's tone mapping only when the current render target is `null` (or XR). `OutputPass` is the pass that applies `renderer.toneMapping`, `toneMappingExposure` and the `outputColorSpace` transfer, so it goes last. As tone-mapping explains, this also means per-material `toneMapped = false` has no effect once the scene is drawn into the composer: by the time `OutputPass` runs, it is just pixels.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -68,7 +68,7 @@ function onResize() {
 
 **Pass roles.** `RenderPass` draws the scene into the buffer (`needsSwap` false, so it writes in place). `UnrealBloomPass` blurs bright areas through five mip levels of half-float targets and adds them back. `threshold` is a luminance cutoff: with HDR input, a threshold of 1.0 isolates pixels that exceed displayable white.
 
-**Renderer-managed effects (r182+).** `new THREE.WebGLRenderer({ antialias: true, outputBufferType: THREE.HalfFloatType })` plus `renderer.setEffects([bloom, ...])` runs the passes inside `renderer.render()`, renders the scene with MSAA, and applies tone mapping and `outputColorSpace` itself. Do not add `OutputPass` in that mode (r187 warns). Everything else on this page describes `EffectComposer`.
+**Renderer-managed effects (r182+).** `new THREE.WebGLRenderer({ antialias: true, outputBufferType: THREE.HalfFloatType })` plus `renderer.setEffects([bloom, ...])` runs the passes inside `renderer.render()`, renders the scene with MSAA, and applies tone mapping and `outputColorSpace` itself. Do not add `OutputPass` in that mode (r188 warns). Everything else on this page describes `EffectComposer`.
 
 **Anti-aliasing.** The composer's targets do not use MSAA by default, so `antialias: true` on the renderer no longer smooths the scene once it passes through the composer. Add a pass. `SMAAPass` is documented to run in linear space, before `OutputPass`. `FXAAPass` is a cheaper single shader. The `SMAAPass` source contrasts the two ("Unlike `FXAAPass`, `SMAAPass` operates in `linear-srgb` so this pass must be executed before `OutputPass`"), which implies `FXAAPass` belongs after `OutputPass`, on display-referred color. In that case `OutputPass` is no longer last.
 
@@ -89,6 +89,7 @@ function onResize() {
 
 ## Version notes
 
-All behavior above was checked against r187.
+All behavior above was checked against r188.
 
 - **r182**: `WebGLRenderer` gained `outputBufferType` and `setEffects()`. Tone mapping skipping offscreen targets is covered in the tone-mapping page (r155).
+- **r188**: the `WebGLRenderer` AO passes `GTAOPass` and `SAOPass` were removed. `EffectComposer` still works, but for screen-space AO the source now points to `WebGPURenderer` with `RenderPipeline`, see [real-time lighting](/wiki/realtime-lighting-without-baking).

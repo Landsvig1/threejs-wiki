@@ -1,23 +1,23 @@
 ---
 title: Procedural textures
 summary: Generating textures in code with CanvasTexture and DataTexture, noise addons, wrapping, filtering, mipmaps, anisotropy, color space and memory cost.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/textures/Texture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
-  - title: three.js r187 src/textures/CanvasTexture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/CanvasTexture.js
-  - title: three.js r187 src/textures/DataTexture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/DataTexture.js
-  - title: three.js r187 src/renderers/webgl/WebGLTextures.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLTextures.js
-  - title: three.js r187 src/constants.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
-  - title: three.js r187 examples/jsm/math/ImprovedNoise.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/math/ImprovedNoise.js
-  - title: three.js r187 examples/jsm/math/SimplexNoise.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/math/SimplexNoise.js
+  - title: three.js r188 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/Texture.js
+  - title: three.js r188 src/textures/CanvasTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/CanvasTexture.js
+  - title: three.js r188 src/textures/DataTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/DataTexture.js
+  - title: three.js r188 src/renderers/webgl/WebGLTextures.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLTextures.js
+  - title: three.js r188 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
+  - title: three.js r188 examples/jsm/math/ImprovedNoise.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/math/ImprovedNoise.js
+  - title: three.js r188 examples/jsm/math/SimplexNoise.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/math/SimplexNoise.js
 related: [color-management, materials-pbr, uvs-in-code, disposal-and-memory, renderer-setup]
 tags: [textures, code]
 ---
@@ -31,7 +31,7 @@ Two questions decide almost every choice:
 1. **Is it color or data?** An albedo or emissive map holds color a human looks at, so it is sRGB-encoded and must be tagged `THREE.SRGBColorSpace`. Roughness, metalness, AO, normal, height and mask maps hold numbers, and stay `NoColorSpace` (the `Texture` default) so no decoding happens. See [color-management](/wiki/color-management).
 2. **What precision does it need?** Canvas gives 8-bit RGBA. A `DataTexture` can be `Float32Array` with `FloatType` or `HalfFloatType`, which suits heightfields and lookup tables, but 8-bit is enough for masks and noise used as albedo.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -114,3 +114,4 @@ roughnessTex.dispose();
 
 - `Texture.colorSpace` replaced the old `encoding` property in r152. This page assumes `colorSpace` throughout.
 - `ImprovedNoise` and `SimplexNoise` are addons (`three/addons/math/...`), not part of the `three` core import.
+- **r188**: on a device without `OES_texture_float_linear`, a `FloatType` texture now falls back to nearest filtering with one warning, and gets no generated mipmaps. Use `HalfFloatType` where you need linear filtering.

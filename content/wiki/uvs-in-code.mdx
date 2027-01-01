@@ -1,21 +1,21 @@
 ---
 title: UVs in code
 summary: Writing uv attributes by hand, planar, box and cylindrical projection, texel density, and a second UV set (uv1) for AO and light maps with texture.channel.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/textures/Texture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
-  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
-  - title: three.js r187 src/renderers/webgl/WebGLProgram.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js
-  - title: three.js r187 src/core/BufferGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
-  - title: three.js r187 src/materials/MeshStandardMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js
-  - title: three.js r187 src/geometries/CylinderGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/CylinderGeometry.js
+  - title: three.js r188 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/Texture.js
+  - title: three.js r188 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r188 src/renderers/webgl/WebGLProgram.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLProgram.js
+  - title: three.js r188 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferGeometry.js
+  - title: three.js r188 src/materials/MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshStandardMaterial.js
+  - title: three.js r188 src/geometries/CylinderGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/geometries/CylinderGeometry.js
 related: [procedural-geometry, procedural-textures, baked-lighting-pipeline, materials-pbr]
 tags: [geometry, textures, uv, code]
 ---
@@ -31,7 +31,7 @@ Two properties matter beyond "it maps":
 
 A mesh can carry several UV sets. `uv` (channel 0) is for tiling surface maps. `uv1` (channel 1) is conventionally a unique, non-overlapping layout for AO and light maps, because baked light cannot tile.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';

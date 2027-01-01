@@ -1,29 +1,29 @@
 ---
 title: Custom shaders
 summary: "ShaderMaterial, RawShaderMaterial and onBeforeCompile on WebGLRenderer: uniforms, varyings, chunks, program cache keys and reading compile errors."
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/materials/ShaderMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js
-  - title: three.js r187 src/materials/RawShaderMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/RawShaderMaterial.js
-  - title: three.js r187 src/materials/Material.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
-  - title: three.js r187 src/renderers/webgl/WebGLProgram.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLProgram.js
-  - title: three.js r187 src/renderers/webgl/WebGLPrograms.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLPrograms.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
-  - title: three.js r187 src/renderers/shaders/ShaderLib/meshbasic.glsl.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/meshbasic.glsl.js
-  - title: three.js r187 src/renderers/shaders/ShaderChunk/begin_vertex.glsl.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/begin_vertex.glsl.js
-  - title: three.js r187 src/constants.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
-  - title: three.js r187 src/core/Timer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js
+  - title: three.js r188 src/materials/ShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/ShaderMaterial.js
+  - title: three.js r188 src/materials/RawShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/RawShaderMaterial.js
+  - title: three.js r188 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+  - title: three.js r188 src/renderers/webgl/WebGLProgram.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLProgram.js
+  - title: three.js r188 src/renderers/webgl/WebGLPrograms.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLPrograms.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+  - title: three.js r188 src/renderers/shaders/ShaderLib/meshbasic.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderLib/meshbasic.glsl.js
+  - title: three.js r188 src/renderers/shaders/ShaderChunk/begin_vertex.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/begin_vertex.glsl.js
+  - title: three.js r188 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
+  - title: three.js r188 src/core/Timer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Timer.js
 related: [materials-pbr, renderer-setup, post-processing, procedural-textures, disposal-and-memory]
 tags: [shaders, glsl, materials]
 ---
@@ -38,11 +38,11 @@ A three.js material is a recipe for one GPU program: a vertex shader, a fragment
 
 Terms: a **uniform** is a value constant across a draw call (time, a color, a texture). An **attribute** is per-vertex data (`position`, `normal`, `uv`). A **varying** is written in the vertex shader and interpolated across the triangle into the fragment shader.
 
-## In code (r187)
+## In code (r188)
 
 ### ShaderMaterial
 
-`ShaderMaterial` prepends the built-in uniforms and attributes to your source, so `projectionMatrix`, `modelViewMatrix`, `position`, `uv` and others are already declared. In the r187 source the prefix includes `modelMatrix`, `modelViewMatrix`, `projectionMatrix`, `viewMatrix`, `normalMatrix`, `cameraPosition`, and the attributes `position`, `normal`, `uv`. Declare only your own uniforms.
+`ShaderMaterial` prepends the built-in uniforms and attributes to your source, so `projectionMatrix`, `modelViewMatrix`, `position`, `uv` and others are already declared. In the r188 source the prefix includes `modelMatrix`, `modelViewMatrix`, `projectionMatrix`, `viewMatrix`, `normalMatrix`, `cameraPosition`, and the attributes `position`, `normal`, `uv`. Declare only your own uniforms.
 
 ```js
 import * as THREE from 'three';
@@ -113,7 +113,7 @@ material.onBeforeCompile = (shader) => {
 material.customProgramCacheKey = () => 'wobble-v1';
 ```
 
-Useful anchors, all present in the r187 `meshbasic`, `meshphong` and `meshphysical` shaders:
+Useful anchors, all present in the r188 `meshbasic`, `meshphong` and `meshphysical` shaders:
 
 | Chunk | What it does | Typical use |
 | --- | --- | --- |
@@ -156,5 +156,5 @@ Setting a function disables the default report, so print it yourself. `renderer.
 
 ## Version notes
 
-- Everything above is checked against the r187 source. `RawShaderMaterial` can only be used with `WebGLRenderer`, and `onBeforeCompile` is documented the same way in `Material.js`.
-- r187 `WebGLRenderer.debug` also carries a `diagnostics` object, which is only relevant for TSL.
+- Everything above is checked against the r188 source. `RawShaderMaterial` can only be used with `WebGLRenderer`, and `onBeforeCompile` is documented the same way in `Material.js`.
+- r188 `WebGLRenderer.debug` also carries a `diagnostics` object, which is only relevant for TSL.
