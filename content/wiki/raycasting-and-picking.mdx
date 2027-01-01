@@ -1,23 +1,23 @@
 ---
 title: Raycasting and picking
 summary: Turning a pointer position into a ray, intersecting meshes, instances, batches, points and lines, and keeping picking cheap.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/core/Raycaster.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Raycaster.js
-  - title: three.js r187 src/core/Layers.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Layers.js
-  - title: three.js r187 src/objects/Mesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
-  - title: three.js r187 src/objects/InstancedMesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
-  - title: three.js r187 src/objects/BatchedMesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
-  - title: three.js r187 src/objects/Points.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Points.js
-  - title: three.js r187 src/objects/Line.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Line.js
+  - title: three.js r188 src/core/Raycaster.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Raycaster.js
+  - title: three.js r188 src/core/Layers.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Layers.js
+  - title: three.js r188 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Mesh.js
+  - title: three.js r188 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+  - title: three.js r188 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/BatchedMesh.js
+  - title: three.js r188 src/objects/Points.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Points.js
+  - title: three.js r188 src/objects/Line.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Line.js
 related: [scene-graph-and-transforms, draw-calls-and-instancing, particles, labels-and-lines]
 tags: [interaction, raycasting]
 ---
@@ -30,7 +30,7 @@ Two consequences follow. First, whatever the GPU draws and what the CPU tests ca
 
 Each hit is an object with `distance`, `point` (world space), `object`, and type-specific fields: `face`, `faceIndex`, `uv`, `normal` for meshes; `instanceId` for `InstancedMesh`; `batchId` for `BatchedMesh`; `index` for points and lines (segment start vertex for lines), plus `distanceToRay` for points.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -75,7 +75,7 @@ const bhit = raycaster.intersectObject(batched, false)[0];
 if (bhit) console.log(bhit.batchId);    // the instance id returned by addInstance
 ```
 
-`InstancedMesh.raycast` loops over `count` instances after a bounding sphere test. `BatchedMesh.raycast` skips instances that are deleted or have `visible` false.
+`InstancedMesh.raycast` loops over `count` instances after a bounding sphere test. `BatchedMesh.raycast` also starts with a bounding sphere test, then skips instances that are deleted or have `visible` false.
 
 **Points and lines** have no area, so a pixel-exact ray would almost never hit. They use a distance threshold in world units:
 
@@ -92,7 +92,7 @@ The defaults are `1` for both. That is huge for a scene measured in centimetres 
 
 - **Hidden objects still hit.** `Mesh.raycast` does not read `visible`; an invisible mesh is still picked unless a parent's `raycast` returns `false` or its layers differ. Use layers or filter the target list. (`BatchedMesh` is the exception, per instance.)
 - **Stale `matrixWorld`.** The ray is tested against the last computed world matrices. Moving an object and casting before a render gives the old position. Call `scene.updateMatrixWorld()` first, or `obj.updateWorldMatrix(true, false)`.
-- **Stale bounds.** Meshes and `Points` test the geometry's cached `boundingSphere` first. After you rewrite positions (animated points, deformed meshes) call `geometry.computeBoundingSphere()` or hits near the moved vertices are rejected. For `InstancedMesh`, recompute `boundingSphere` after moving instances.
+- **Stale bounds.** Meshes and `Points` test the geometry's cached `boundingSphere` first. After you rewrite positions (animated points, deformed meshes) call `geometry.computeBoundingSphere()` or hits near the moved vertices are rejected. For `InstancedMesh` and `BatchedMesh`, call `computeBoundingSphere()` on the object after moving instances.
 - **Back faces.** Triangles are tested against `material.side`. A `FrontSide` mesh cannot be hit from behind or from inside; use `DoubleSide` on the material or a separate pick proxy.
 - **GPU displacement is invisible.** Shader-moved vertices (see custom-shaders) are tested at their original positions.
 - **Sprites need the camera.** `Sprite.raycast` logs an error if `raycaster.camera` is unset; always use `setFromCamera`.
@@ -104,4 +104,8 @@ Cost is roughly triangles in the target list. In order of payoff: cast only agai
 
 ## Version notes
 
-- `batchId` on `BatchedMesh` hits and the `Raycaster` signature shown here are verified in r187 source. Verify any older-release behavior against that release before relying on it.
+- **r188**: `BatchedMesh.raycast` rejects rays that miss the object-wide bounding sphere, so that sphere must now be current for picking.
+- **r188**: `uv`, `uv1` and `normal` on a mesh hit include morph target influences, and on a `SkinnedMesh` the `normal` also follows the bones.
+- **r188**: on a non-uniformly scaled `Points` object, the threshold is divided by the largest world axis scale instead of the average scale, so picking is tighter.
+
+- `batchId` on `BatchedMesh` hits and the `Raycaster` signature shown here are verified in r188 source. Verify any older-release behavior against that release before relying on it.

@@ -1,25 +1,25 @@
 ---
 title: Procedural geometry
 summary: Building meshes from code with BufferGeometry typed arrays, normals, merging, Shape/Lathe/Tube generators, and editing attributes at runtime.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/core/BufferGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
-  - title: three.js r187 src/core/BufferAttribute.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js
-  - title: three.js r187 examples/jsm/utils/BufferGeometryUtils.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/utils/BufferGeometryUtils.js
-  - title: three.js r187 src/geometries/ExtrudeGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/ExtrudeGeometry.js
-  - title: three.js r187 src/geometries/LatheGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/LatheGeometry.js
-  - title: three.js r187 src/geometries/TubeGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/geometries/TubeGeometry.js
-  - title: three.js r187 src/objects/Mesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
-  - title: three.js r187 src/math/Frustum.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Frustum.js
+  - title: three.js r188 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferGeometry.js
+  - title: three.js r188 src/core/BufferAttribute.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferAttribute.js
+  - title: three.js r188 examples/jsm/utils/BufferGeometryUtils.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/utils/BufferGeometryUtils.js
+  - title: three.js r188 src/geometries/ExtrudeGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/geometries/ExtrudeGeometry.js
+  - title: three.js r188 src/geometries/LatheGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/geometries/LatheGeometry.js
+  - title: three.js r188 src/geometries/TubeGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/geometries/TubeGeometry.js
+  - title: three.js r188 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Mesh.js
+  - title: three.js r188 src/math/Frustum.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/math/Frustum.js
 related: [uvs-in-code, procedural-textures, disposal-and-memory, draw-calls-and-instancing, animation-in-code]
 tags: [geometry, code]
 ---
@@ -34,7 +34,7 @@ Sharing matters for shading. A vertex has exactly one normal, so a hard edge (a 
 
 Generated geometries (`ExtrudeGeometry`, `LatheGeometry`, `TubeGeometry`) are just functions that fill these arrays for you. After construction they are ordinary `BufferGeometry` objects.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -111,6 +111,8 @@ function tick(t) {
 - **Leaks.** Replacing `mesh.geometry` does not free the old one. Call `geometry.dispose()` (see [disposal-and-memory](/wiki/disposal-and-memory)).
 
 ## Version notes
+
+- **r188**: `toCreasedNormals` takes a third argument, `tolerance` (default `1e-4`), for deciding which vertices share a position. Before, the grid was fixed at `0.01`, so a mesh with gaps or detail below that size can now shade differently. Pass `0.01` to get the old grouping.
 
 - `toCreasedNormals` and `mergeVertices` live in the addon `three/addons/utils/BufferGeometryUtils.js` and are not exported from `three`. Both take and return plain `BufferGeometry` objects.
 - `BufferGeometry.computeVertexNormals` allocates a new `normal` attribute only when none exists or its `count` differs from `position`; otherwise it zeroes and refills the existing one, so a custom `normal` buffer you assigned is overwritten.

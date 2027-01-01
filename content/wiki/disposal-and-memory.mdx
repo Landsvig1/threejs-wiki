@@ -1,31 +1,31 @@
 ---
 title: Disposal and memory management
 summary: Freeing GPU buffers, textures, materials, and render targets with dispose(), avoiding common leaks, and tracking counts with renderer.info.memory.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/core/BufferGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferGeometry.js
-  - title: three.js r187 src/materials/Material.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
-  - title: three.js r187 src/textures/Texture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/Texture.js
-  - title: three.js r187 src/core/RenderTarget.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/RenderTarget.js
-  - title: three.js r187 src/core/Object3D.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js
-  - title: three.js r187 src/renderers/webgl/WebGLInfo.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLInfo.js
-  - title: three.js r187 src/objects/InstancedMesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/InstancedMesh.js
-  - title: three.js r187 src/objects/BatchedMesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/BatchedMesh.js
-  - title: three.js r187 src/materials/ShaderMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
-  - title: three.js r187 src/extras/PMREMGenerator.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js
+  - title: three.js r188 src/core/BufferGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferGeometry.js
+  - title: three.js r188 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+  - title: three.js r188 src/textures/Texture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/Texture.js
+  - title: three.js r188 src/core/RenderTarget.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/RenderTarget.js
+  - title: three.js r188 src/core/Object3D.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Object3D.js
+  - title: three.js r188 src/renderers/webgl/WebGLInfo.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLInfo.js
+  - title: three.js r188 src/objects/InstancedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/InstancedMesh.js
+  - title: three.js r188 src/objects/BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/BatchedMesh.js
+  - title: three.js r188 src/materials/ShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/ShaderMaterial.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+  - title: three.js r188 src/extras/PMREMGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/extras/PMREMGenerator.js
   - title: three.js manual - Cleanup
     url: https://threejs.org/manual/pages/cleanup.html
 related: [renderer-setup, draw-calls-and-instancing]
@@ -46,7 +46,7 @@ You must explicitly call `.dispose()` on each GPU resource type when it is no lo
 
 Check live GPU resource counts at any time with `renderer.info.memory.geometries` and `renderer.info.memory.textures`. If those numbers climb every time a view, level, or modal mounts and unmounts, something is leaking.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';

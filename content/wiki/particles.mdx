@@ -1,21 +1,21 @@
 ---
 title: Particles
 summary: Rendering thousands of particles with Points, per-particle colors, updating positions, alternatives with InstancedMesh, and blending pitfalls.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/objects/Points.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Points.js
-  - title: three.js r187 src/materials/PointsMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/PointsMaterial.js
-  - title: three.js r187 src/materials/Material.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
-  - title: three.js r187 src/renderers/shaders/ShaderLib/points.glsl.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderLib/points.glsl.js
-  - title: three.js r187 src/core/BufferAttribute.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/BufferAttribute.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
+  - title: three.js r188 src/objects/Points.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Points.js
+  - title: three.js r188 src/materials/PointsMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/PointsMaterial.js
+  - title: three.js r188 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+  - title: three.js r188 src/renderers/shaders/ShaderLib/points.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderLib/points.glsl.js
+  - title: three.js r188 src/core/BufferAttribute.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/BufferAttribute.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
 related: [draw-calls-and-instancing, custom-shaders, raycasting-and-picking, animation-in-code]
 tags: [particles, points]
 ---
@@ -28,7 +28,7 @@ Particles are cheap on the CPU only while you do not touch them. Rewriting a big
 
 Transparency is where particles usually go wrong. The renderer sorts whole objects back to front, not points inside one `Points` object, so overlapping soft sprites have no per-particle depth order.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -99,4 +99,4 @@ Signs you should: the CPU loop shows up in the profiler, the motion is a closed-
 
 ## Version notes
 
-Everything above is checked against r187 source. `sizeAttenuation` and `size` live on `PointsMaterial`; the points vertex shader applies attenuation only for perspective cameras.
+Everything above is checked against r188 source. `sizeAttenuation` and `size` live on `PointsMaterial`; the points vertex shader applies attenuation only for perspective cameras.
