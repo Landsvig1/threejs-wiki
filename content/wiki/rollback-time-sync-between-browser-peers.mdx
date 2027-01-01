@@ -1,0 +1,68 @@
+---
+title: Time sync between rollback peers in the browser
+summary: A rollback peer that runs ahead makes the others pay for the rollbacks. Estimate the imbalance from checksum ticks, skip a tick now and then, and cap it.
+three: r188
+verified: 2026-12-30
+sources:
+  - title: GGPO timesync.cpp (the peer furthest ahead sleeps for half the gap, capped)
+    url: https://github.com/pond3r/ggpo/blob/master/src/lib/ggpo/timesync.cpp
+  - title: GGRS 0.12.0 time synchronization (skip frames, or slow the frame interval)
+    url: https://docs.rs/crate/ggrs/0.12.0/source/docs/time-synchronization.md
+related:
+  - deterministic-rollback-netcode-soa-crowd-sim
+tags:
+  - multiplayer
+  - rollback-netcode
+  - networking
+---
+
+## Mental model
+
+In a rollback session, the peer that started earlier or runs ahead is always predicting. It does the rollbacks, and its player sees the visual corrections, while the other player sees few or none. In one two-player match of a crowd game, one peer rolled back 34 times and the other 0 times.
+
+The remedy is the one GGPO and GGRS use: the peer that is ahead gives up a little time so the other can catch up. Here it skips one simulation tick now and then.
+
+A relay round trip time is no help, because it measures client to relay and not player to player. Per-tick checksums can work as an implicit acknowledgement instead, with no change to the wire format. A peer only checksums ticks it has verified, so the gap between the newest input from a peer and the newest checksum from that peer tells how far that peer is predicting. Compare that depth with your own. Your lead counts once in your depth and once, negated, in theirs, so the lead is about half the difference.
+
+## In code (r188)
+
+The pacing lives in the session step and touches neither three.js nor the simulation state.
+
+```ts
+const localDepth = Math.max(0, sim.tick - minRemoteConfirmed);
+
+// For each remote slot p
+const remoteTick = lastConfirmedContiguous[p] + 1 - inputDelay; // its tick when that input left
+const verified = remoteVerifiedTicks[p]; // newest checksum tick received from it
+if (verified < 1 || verified > remoteTick) return false; // inputs are late: drop the sample
+windows[p][sampleCount] = localDepth - (remoteTick - verified);
+```
+
+Once per window of 30 ticks:
+
+1. Take the mean of the middle half of each peer's samples, so jitter and loss spikes do not cause skips.
+2. Take the largest result over the peers, which is the difference to the peer predicting least.
+3. Skip one tick if it is at least 1.5 ticks. One skip moves the difference by up to 2, so this does not overshoot.
+
+A skipped tick still flushes pending rollbacks, advances the verified frontier and sends the checksums for it. The caller keeps its input for the next call. A skip is not a stall: do not count it toward stall statistics or disconnect timeouts.
+
+Two limits keep a wrong estimate from slowing the match without end:
+
+- **Futile skip detection**: after 3 skips in a row that each lower the difference by less than 0.5, treat what is left as path bias and act only on a rise above it. A stall clears this.
+- **Skip budget**: 8 skips at once, then 1 more every 6 windows (3 s at 60 Hz). The sustained rate is at most 10 skips per 30 s.
+
+## Pitfalls
+
+- **Inputs slower than checksums**: this happens when inputs go over WebRTC and checksums over a relay, and the peer-to-peer route is the slower one. Each peer then reads the other as shallower than it is, both skip in every window, and neither lead changes. Without the limits above, two peers in sync skipped 60 times in 1800 steps, so the match ran 3.3% slow with two hitches a second. Send checksums on the same channel as inputs.
+- **A budget that refills too slowly**: at 1 skip per 15 s, small recurring hitches empty the budget and pacing stays off. With 70 ms latency and one peer losing 2 ticks every 10 s, the resimulated ticks over the last 30 s of a 2 minute match split 13546 to 0. With a refill every 3 s they split 5670 to 5031. A loop that clamps a long frame to 50 ms loses 3 ticks on a single 100 ms frame.
+- **Refunding the budget when a skip seems to work**: jitter fakes the effect, and one noisy route reached 18 skips per 30 s.
+- **Checksums later than inputs**: peers look deeper than they are, so pacing weakens. At 80 ms or more of extra delay it is off.
+- **Late inputs with little prediction**: the sample guard can drop every sample, and the split then stays as uneven as without pacing.
+- **It can make one case worse**: with inputs 42 ms late, 19 ms jitter and one 4-frame hitch, the split was 2145 to 6267 without pacing and 3 to 8534 with it, because a real lead was written off as path bias. This was measured with the slower refill and not repeated with the 3 s one.
+- **Different input delays**: the estimate assumes both ends of a link run the same `inputDelay`. About 1 tick of extra depth can remain on one peer even then.
+
+## Version notes
+
+- All numbers come from a simulated network with virtual time in Vitest. No browser and no real connection was measured.
+- The tests to keep: a 6 tick head start evens out, peers already in sync skip close to nothing, late inputs do not make everyone skip forever, recurring hitches still leave an even split, and state hashes and replays match in every scenario. Skips should never count as stalls.
+- The GGPO and GGRS links show the same idea with other rules. GGPO averages a history of frame advantage and sleeps half the gap, up to a maximum. GGRS can recommend skipping frames, or report how far ahead the client is so the game can run slower.
