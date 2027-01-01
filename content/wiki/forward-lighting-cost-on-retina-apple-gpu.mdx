@@ -1,0 +1,66 @@
+---
+title: Forward lighting cost on Retina Apple GPUs
+summary: Area light cost, the 16 sampler limit, dynamic resolution under vsync, depth reads that band at half resolution, and Metal timer queries.
+three: r188
+verified: 2026-12-31
+sources:
+  - title: three.js r188 lights_fragment_begin.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/lights_fragment_begin.glsl.js
+  - title: three.js r188 CSMShader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMShader.js
+related: [custom-shaders, materials-pbr]
+tags: [performance, lighting, shaders, apple-gpu]
+---
+
+## Mental model
+
+A forward renderer on a Retina display shades millions of pixels, and every light and
+sampler is paid in each material. The limits below are the ones that showed up at
+3024x1964 on an M5.
+
+## In code (r188)
+
+### Rect area lights cost every pixel
+
+`RectAreaLight` has no range, so each one runs its LTC lookups for every lit pixel in
+the scene. Three such lights cost more than any post effect at 3024x1964 on an M5.
+Wrap the `RE_Direct_RectArea` call in a distance test with a soft fade. `CSM` replaces
+`ShaderChunk.lights_fragment_begin` when constructed, so patch the chunk after it.
+
+### Half resolution passes band on a nearest depth texture
+
+When the full size is even, a half resolution pixel centre lands exactly on the border
+between two full resolution depth texels. The nearest fetch then returns either row,
+and a position built from the border UV does not match that depth. Normals tilt in a
+few screen rows and AO draws dark horizontal bands on flat ground, at the same rows in
+every scene of that size. Snap to a texel centre before both the fetch and the position:
+
+```glsl
+vec2 depthTexelCentre(vec2 uv, vec2 texelSize) {
+  return (floor(uv / texelSize + 0.25) + 0.5) * texelSize;
+}
+```
+
+## Pitfalls
+
+### The 16 sampler limit is closer than it looks
+
+A splat terrain with four texture pairs, an environment map, three shadow cascades,
+two LTC tables and one light data texture already uses 16 units. One more sampler and
+the program fails to link. Unit tests cannot catch it. Put new per light data in extra
+rows of an existing data texture.
+
+### Dynamic resolution under vsync
+
+A scale up rule such as "frame time below 0.78 of budget" never fires on a vsynced
+display, because no frame is shorter than the refresh interval. Treat "on budget" as
+headroom after a longer wait, and back off when the probe fails. Do not clear the
+on budget count on one slow frame: a dropped frame every few seconds then pins the
+scale low for good. Subtract a few frames instead, shorten the wait after a probe
+that holds, and clamp the longest sample so one load hitch is not three reallocations.
+
+### GPU timing on ANGLE Metal
+
+`EXT_disjoint_timer_query_webgl2` exists, but a query spanning several command buffers
+adds up overlapping time and read up to 1.7 times the frame interval. Per pass queries
+all returned the same value. Time a render followed by a 1 pixel `readPixels` instead.

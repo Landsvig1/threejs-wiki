@@ -1,0 +1,123 @@
+---
+title: Vertex animated crowd models in one BatchedMesh
+summary: Cut many-part rigs to 800 to 2,000 triangles, then play their clips and normals from one vertex animation texture in a single BatchedMesh draw.
+three: r188
+blender: 5.2.3
+verified: 2026-12-31
+sources:
+  - title: three.js r188 BatchedMesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/BatchedMesh.js
+  - title: three.js r188 batching_pars_vertex.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/batching_pars_vertex.glsl.js
+  - title: Blender 5.2 Decimate modifier
+    url: https://docs.blender.org/manual/en/5.2/modeling/modifiers/generate/decimate.html
+related: [octahedral-impostors-and-vat, lod-and-simplification, custom-shaders, draw-calls-and-instancing]
+tags: [blender, decimate, vat, batchedmesh, lod, crowds]
+---
+
+## Mental model
+
+A mid distance crowd needs the outline and color of the real model, not its skeleton. Bake
+every clip to vertex positions, store all types in one texture, and let one `BatchedMesh`
+draw them. Each unit is then one texel of state: two frames, a blend weight and a mode.
+In our case 14 types at 766 to 1,999 triangles and 5 clips of 8 frames are 2.6 MB on disk.
+The 12 types the mid tier draws take 3.2 MB on the GPU, and 140 units cost about 0.5 ms
+per frame against 1.4 ms for primitive box shapes with a standard material (Apple GPU).
+
+## In code (r188)
+
+`BatchedMesh` adds each geometry's vertex offset to its indices, so `gl_VertexID` is already
+the row of the vertex in one shared texture. That holds only if geometries are added in the
+order the texture was written, with no reserved padding.
+
+```glsl
+#include <batching_pars_vertex>
+uniform highp sampler2D uVat;       // texel = vertex * framesPerVertex + frame
+uniform highp sampler2D uInstances; // (frameA, frameB, blend, mode)
+
+void main() {
+  #include <batching_vertex>
+  float unit = getIndirectIndex(gl_DrawID);
+  vec4 pose = texelFetch(uInstances, ivec2(int(unit), 0), 0);
+  int base = gl_VertexID * uFrames;
+  vec3 local = mix(vatAt(base + int(pose.x)), vatAt(base + int(pose.y)), pose.z);
+  gl_Position = projectionMatrix * viewMatrix * modelMatrix * batchingMatrix * vec4(local, 1.0);
+}
+```
+
+The face normal needs no data at all:
+
+```glsl
+vec3 face = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+```
+
+It is not enough for large round bodies: they facet into what looks like cut stone, next to
+a detail rig that is smooth. The position texel has a free fourth channel. Compute area
+weighted vertex normals for every frame when the file loads, pack each as a point on a 45 by
+45 octahedral map (0 to 2024, exact in a half float), and use it where it agrees with the face:
+
+```glsl
+vec3 normal = normalize(mix(face, smoothed, smoothstep(0.2, 0.6, dot(face, smoothed))));
+```
+
+The fallback covers hard edges, stand-in diamonds and thin sheets whose two sides share
+vertices, where the summed normal means nothing.
+
+Reading the scene lights into uniforms belongs in `onBeforeRender`, wrapped around the one
+`BatchedMesh` already uses:
+
+```ts
+const cull = mesh.onBeforeRender;
+mesh.onBeforeRender = (...args) => {
+  cull.apply(mesh, args);
+  readLights(args[1], material);
+};
+```
+
+## Pitfalls
+
+Items 1 to 3 and 8 to 12 were seen in our renders. Items 4 to 7 follow from the r188 source and
+were guarded against before they could show.
+
+1. **Decimating a many-part model as one mesh tears it into spikes.** Our hero models have a
+   hundred or more loose parts (plates, straps, studs, trim). The thin small ones eat the
+   budget and the hood and cloak collapse. Weld UV seams, split into loose parts, drop the
+   specks and strings that lie on a larger part (they add nothing to the outline), and give
+   each remaining part a share of the budget that follows `area ** 0.7`. Keep parts that stick
+   out (horns, blades, wings) even when they are small.
+2. **Fur and rock models need a part limit.** With more than 96 parts, the minimum triangles
+   per part starve the body into flat blades. Keep only the 48 largest.
+3. **What the eye loses.** Chains, faces, collar spikes and gold trim do not survive 800
+   triangles, and emissive glints are not in the vertex color. Compare each type side by side
+   with its rig at the switch distance. For the big types we raise the budget and turn the
+   dropped parts that are still long enough to see into 8 triangle diamonds, each with its
+   part's skin weights and one texel of its color.
+4. **Replacing `BatchedMesh.onBeforeRender` breaks drawing.** That method does the culling and
+   builds the multi-draw list. Wrap it.
+5. **Bounds from frame 0 cull lunging units.** Compute each geometry's box and sphere over
+   all frames of all clips.
+6. **Call `setColorAt` before the first compile** if the shader calls `getBatchingColor`.
+   The function only exists once the color texture does.
+7. **Shadow cascades are duplicate suns.** CSM adds one identical directional light per
+   cascade. A custom shader that sums every directional light counts the sun several times.
+8. **A rim term behaves differently on flat facets.** A grazing angle lights a whole triangle,
+   not a thin edge, so low polygon types take more rim color than their rigs. Compare mean
+   color over the silhouette, not by eye alone.
+9. **An additive flare flattens the model.** A strong added color hides the shading and the
+   unit turns into a cut-out. Scale it until the faces still differ.
+10. **Smooth normals light up a Fresnel rim.** Every silhouette then curves to a grazing
+    angle, and our ember edge brightened whole units of one faction (mean color distance to the rig
+    went from 3.2 to 4.5). Keep the rim on the face normal and it goes back to 3.5.
+11. **Lifted trim can outgrow the model.** We raise the narrow end of a flat tuft so it does
+    not sink into the body. On a leaf canopy that made a treant 25 cm taller. Clamp every
+    corner to the source model's bounding box.
+12. **A distance tier that draws must not decide how a unit thinks.** A hysteresis margin
+    added for drawing also changed which units stepped at 60 Hz, and one of 600 stopped for
+    good at a bridge foot. Route the simulation separately, and let rendering read positions
+    without writing them back.
+
+## Version notes
+
+- Verified with three.js r188 (WebGL2) and Blender 5.2.3 LTS.
+- `getIndirectIndex` and `getBatchingColor` come from the r188 batching chunk. They are
+  internal shader functions, so check them on upgrade.

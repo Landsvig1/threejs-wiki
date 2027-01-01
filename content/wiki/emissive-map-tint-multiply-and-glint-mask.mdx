@@ -1,0 +1,102 @@
+---
+title: Teal emissive maps turn a warm emissive color olive
+summary: material.emissive multiplies the emissive map, so tinting a teal glint map with ember gives olive. Read the map as a mask when you need your own color.
+three: r188
+verified: 2026-12-31
+sources:
+  - title: Three.js r188 emissivemap_fragment shader chunk
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/emissivemap_fragment.glsl.js
+  - title: Three.js r188 Material source (what copy and clone carry over)
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+  - title: Three.js r188 CSM (setupMaterial assigns onBeforeCompile)
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSM.js
+related:
+  - materials-pbr
+  - color-management
+  - custom-shaders
+  - three-tier-crowd-lod-and-gltf-emissive-pitfall
+tags:
+  - emissive
+  - gltf
+  - shaders
+  - color
+---
+
+## Mental model
+
+`material.emissive` is not the color of the glow once `emissiveMap` is set. It is a filter over the map. The shader computes, channel by channel in linear space:
+
+`glow = emissive * emissiveIntensity * emissiveMapTexel`
+
+A filter can only remove light. If the map is painted teal, it holds little red, and no warm `emissive` color can put the red back. With a teal glint of sRGB `(85, 210, 168)` and an ember tint of `#ff5a14`:
+
+| | red | green | blue |
+|---|---|---|---|
+| teal texel, linear | 0.091 | 0.644 | 0.392 |
+| ember color, linear | 1.000 | 0.102 | 0.007 |
+| product, linear | 0.091 | 0.066 | 0.003 |
+
+The product is sRGB `(85, 73, 9)`: a dim olive, where an ember was asked for. Red and green end up nearly equal because the map is weakest exactly where the tint is strongest.
+
+A pinpoint glint map carries two things: where the glow is, and what color it was painted. To recolor it at runtime, keep the first and drop the second. Use the brightest channel of the texel as a grey mask, and let `emissive` supply the color. The same texel then gives `0.644 * ember`, sRGB `(210, 73, 14)`.
+
+## In code (r188)
+
+A uniform switches each material between the painted color (`0`) and the mask (`1`), so one program serves both.
+
+```ts
+import * as THREE from 'three';
+
+interface GlintUniforms {
+  uRigGlintMask: THREE.IUniform<number>;
+}
+
+function attachGlintMask(mat: THREE.MeshStandardMaterial): GlintUniforms {
+  const uniforms: GlintUniforms = { uRigGlintMask: { value: 0 } };
+  const previous = mat.onBeforeCompile;
+  const previousKey = mat.customProgramCacheKey.bind(mat);
+
+  // Same key for every patched material: the value differs by uniform, not by program.
+  mat.customProgramCacheKey = () => `${previousKey()}|glint-mask-v1`;
+  mat.onBeforeCompile = (shader, renderer) => {
+    previous.call(mat, shader, renderer);
+    shader.uniforms.uRigGlintMask = uniforms.uRigGlintMask;
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform float uRigGlintMask;')
+      .replace(
+        '#include <emissivemap_fragment>',
+        /* glsl */ `
+        #ifdef USE_EMISSIVEMAP
+          vec4 emissiveColor = texture2D( emissiveMap, vEmissiveMapUv );
+          float rigGlint = max( emissiveColor.r, max( emissiveColor.g, emissiveColor.b ) );
+          totalEmissiveRadiance *= mix( emissiveColor.rgb, vec3( rigGlint ), uRigGlintMask );
+        #endif
+        `
+      );
+  };
+  return uniforms;
+}
+
+// One clone per unit that needs its own side or tint.
+const mat = template.clone();
+const glint = attachGlintMask(mat);
+
+glint.uRigGlintMask.value = 1;
+mat.emissive.set(0xff5a14);
+mat.emissiveIntensity = 5;
+```
+
+## Pitfalls
+
+- **A test on `material.emissive` passes while the pixels are wrong**: the color property reads back as ember, and the product with the map only exists in the shader. Test the effective color (tint times map texel), or assert that the mask is on for every model whose map is painted in a color you do not want.
+- **Compensating with an inverse tint**: setting `emissive` to `wanted / texel` needs values far above 1 on the weak channel (about 11 for red here), holds for one average texel only, and breaks when the texture is rebaked.
+- **Removing `emissiveMap` to get rid of its color**: the mask goes with it, so `emissive` then lights the whole surface of the model.
+- **Using luminance as the mask**: luminance weighs green about three times as heavily as red, so two maps of equal peak brightness glow at different strengths. The brightest channel does not depend on which hue was painted.
+- **Replacing the chunk drops its other branches**: the r188 chunk also has a `DECODE_VIDEO_TEXTURE_EMISSIVE` branch. The replacement above leaves it out, so keep it if the emissive map can be a `VideoTexture`.
+- **Losing the hook**: `Material.clone()` does not copy `onBeforeCompile`, so attach it to each clone. `CSM.setupMaterial` assigns `onBeforeCompile` outright, so wrap it (save the previous hook and call both) when cascaded shadows are in use.
+
+## Version notes
+
+- Three.js `r188` (`0.188.0`). The chunk code is `emissivemap_fragment` as shipped in that release.
+- The olive result is arithmetic on the average bright texel of a shipped hero atlas, worked out before the retint went on screen. It was not captured in a screenshot. The masked version was rendered and checked in Chromium WebGL2 (`ANGLE/Metal`, macOS).
+- The math assumes the emissive map is tagged `SRGBColorSpace` (as `GLTFLoader` does), so the texel is linear by the time it is multiplied. Tone mapping and bloom shift the final pixel, but not which channel the map removed.

@@ -1,0 +1,80 @@
+---
+title: TAA without motion vectors makes moving meshes see-through
+summary: Camera-only reprojection blends movers with the floor behind them. Keep view distance in the history alpha and drop history when it stops matching.
+three: r188
+verified: 2026-12-31
+sources:
+  - title: Three.js r188 TRAANode (3x3 depth neighbourhood disocclusion test)
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/tsl/display/TRAANode.js
+  - title: Three.js r188 DepthTexture
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/DepthTexture.js
+related:
+  - post-processing
+  - custom-shaders
+tags:
+  - taa
+  - post-processing
+  - depth
+  - ghosting
+---
+
+## Mental model
+
+A temporal antialiasing pass that reprojects with the previous view projection matrix only knows how the camera moved. For a pixel on a walking character it looks up the same world position in the last frame, where the character was not yet there, and blends in 80 to 90 percent floor. The character looks translucent. Neighbourhood colour clipping does not help much on a textured floor, because the floor colour is often inside the clip box.
+
+It shows most under a still camera. When the camera follows the movers, a resolve that lowers the history weight with camera speed hides the problem, so test with the camera standing still.
+
+The fix without a velocity buffer is to ask whether the history pixel showed the same surface. View distance is enough for that:
+
+1. Write the view distance into the history target's alpha channel.
+2. Next frame, compare the stored distance with the distance this pixel's world position had from the previous camera (`prevClip.w`).
+3. If they differ, output the current colour alone, unless the pixel is a still silhouette.
+
+The sub-pixel jitter flips silhouette pixels between near and far, so those need an exception. A still silhouette passes a test in both directions: the stored distance is inside the current 3x3 depth range, and the current distance is inside the previous 3x3 range around the history texel. A mover's edge passes only one way, because it was elsewhere a frame ago.
+
+Reject surfaces that just arrived as well as ones just uncovered. A velocity-based resolve can reject only the second kind, but camera-only reprojection gets both wrong.
+
+## In code (r188)
+
+```glsl
+// the last row of an inverse view projection has no x or y term (perspective camera)
+float viewDistance(float depth) {
+  return 1.0 / (uInvViewProj[2][3] * (depth * 2.0 - 1.0) + uInvViewProj[3][3]);
+}
+
+float curDist = viewDistance(texture2D(uDepthTex, vUv).x);
+float shift = prevClip.w - curDist; // camera motion
+ivec2 oldTexel = ivec2(prevUv * uResolution);
+float oldDist = texelFetch(uHistoryTex, oldTexel, 0).a;
+bool match = sameSurface(oldDist, curDist + shift, curDist + shift);
+
+if (!match) {
+  // nearDist, farDist: range of viewDistance over the 3x3 around vUv, this frame
+  // oldNear, oldFar: range of stored alpha over the 3x3 around oldTexel
+  bool stillEdge = sameSurface(oldDist, nearDist + shift, farDist + shift)
+    && sameSurface(curDist + shift, oldNear, oldFar);
+  if (!stillEdge) {
+    gl_FragColor = vec4(current, curDist);
+    return;
+  }
+}
+// ... normal clip and blend ...
+// the alpha describes the surface the history colour came from
+gl_FragColor = vec4(resolved, match ? curDist : oldDist - shift);
+```
+
+`sameSurface(d, near, far)` accepts `[near - slack, far + slack]`. A slack of `0.05 + 0.01 * d` metres covers half float rounding (about 16 mm at 23 m) and still rejects a knee seen against the ground behind it. Only mismatched pixels pay for the neighbour reads.
+
+## Pitfalls
+
+- Without the silhouette exception, flicker in a still scene roughly doubles (4 to 8 percent of pixels changing between frames in one measured scene).
+- With a one-sided exception (current neighbourhood only), most of the ghost stays: a mover's leading edge has floor beside it too.
+- If a kept silhouette pixel writes the new distance over floor coloured history, that colour passes the test forever after. Keep the older distance.
+- Read stored distances with `texelFetch`. A bilinear read mixes near and far at every edge.
+- Every early return in the resolve must write the distance, not `1.0`, or the next frame rejects everything that took that path.
+- This stops the floor showing through. It does not stop a mover smearing against itself, because those pixels are at the same distance. That needs real motion vectors.
+- When comparing two resolves side by side, check that both render targets have the same size. Dynamic resolution can leave one copy at 0.75 and fake a sharpness difference.
+
+## Version notes
+
+Written for the `WebGLRenderer` with a hand-written resolve pass in r188. The TSL `TRAANode` in the same release keeps a previous depth texture and a velocity buffer instead.
