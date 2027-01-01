@@ -1,17 +1,17 @@
 ---
 title: Exporting glTF from three.js
 summary: Using GLTFExporter to turn a scene built in code into a .gltf or .glb, what survives the export, and how to save and re-load the result.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 examples/jsm/exporters/GLTFExporter.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/exporters/GLTFExporter.js
-  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
-  - title: three.js r187 src/materials/ShaderMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/ShaderMaterial.js
-  - title: three.js r187 src/textures/CanvasTexture.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/textures/CanvasTexture.js
+  - title: three.js r188 examples/jsm/exporters/GLTFExporter.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/exporters/GLTFExporter.js
+  - title: three.js r188 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r188 src/materials/ShaderMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/ShaderMaterial.js
+  - title: three.js r188 src/textures/CanvasTexture.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/textures/CanvasTexture.js
 related: [using-existing-assets, procedural-geometry, procedural-textures, animation-in-code, disposal-and-memory, lod-and-simplification]
 tags: [gltf, export, assets]
 ---
@@ -24,7 +24,7 @@ The exporter walks the scene graph and maps three.js concepts to the glTF 2.0 mo
 
 What it can express is a fixed list: glTF has no custom shaders. So the rule is simple: **data and standard PBR export, programs do not.**
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -116,4 +116,10 @@ gltf.animations.forEach((c) => mixer.clipAction(c).play());
 
 ## Version notes
 
-The options and methods above are all present in r187 (`parse`, `parseAsync`, `binary`, `trs`, `onlyVisible`, `maxTextureSize`, `animations`, `includeCustomExtensions`). Always import from `three/addons/exporters/GLTFExporter.js`.
+The options and methods above are all present in r188 (`parse`, `parseAsync`, `binary`, `trs`, `onlyVisible`, `maxTextureSize`, `animations`, `includeCustomExtensions`). Always import from `three/addons/exporters/GLTFExporter.js`.
+
+r188 changes what lands in the file, so compare a re-export after upgrading:
+
+- `sheenColorFactor` is now `sheenColor` multiplied by `sheen`, not `sheenColor` alone.
+- Cameras keep their own `name` (before, the type was written as the name), and `zoom` is folded into the field of view or the orthographic extents.
+- Instance colors on an `InstancedMesh` are read with `getColorAt` and written as a float `_COLOR_0` attribute, one per drawn instance.

@@ -1,19 +1,19 @@
 ---
 title: Scene graph and transforms
 summary: How Object3D hierarchies, local and world matrices, coordinate conventions, and bounding-box grounding work in three.js.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/core/Object3D.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Object3D.js
-  - title: three.js r187 src/math/Box3.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Box3.js
-  - title: three.js r187 src/math/Euler.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Euler.js
-  - title: three.js r187 src/math/Quaternion.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Quaternion.js
-  - title: three.js r187 src/objects/Group.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Group.js
+  - title: three.js r188 src/core/Object3D.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Object3D.js
+  - title: three.js r188 src/math/Box3.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/math/Box3.js
+  - title: three.js r188 src/math/Euler.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/math/Euler.js
+  - title: three.js r188 src/math/Quaternion.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/math/Quaternion.js
+  - title: three.js r188 src/objects/Group.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Group.js
   - title: three.js docs - Object3D
     url: https://threejs.org/docs/pages/Object3D.html
   - title: three.js manual - Scene Graph
@@ -35,7 +35,7 @@ Each `Object3D` stores two 4x4 matrices:
 
 During `renderer.render(scene, camera)`, the renderer traverses the tree and updates `matrix` and `matrixWorld` for nodes where `matrixAutoUpdate` and `matrixWorldAutoUpdate` are `true` (the defaults). Reading `object.matrixWorld` directly or calling `Box3.setFromObject(object)` before the first render, or immediately after changing a parent's transform in the same frame, uses stale ancestor matrices unless you call `object.updateWorldMatrix(true, false)` (or `scene.updateMatrixWorld(true)`) first. Helper getters such as `getWorldPosition()`, `getWorldQuaternion()`, and `getWorldScale()` call `updateWorldMatrix(true, false)` automatically.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -73,3 +73,7 @@ For FPS-style camera rigs or turrets where yaw should stay level regardless of p
 - **Disabling `matrixAutoUpdate` on moving objects**: Setting `matrixAutoUpdate = false` on static props saves CPU time in large scenes, but forgetting to call `updateMatrix()` after a rare move makes the object appear frozen.
 - **Non-uniform scale on parents**: Scaling a parent non-uniformly (for example `(2, 1, 1)`) shears rotated children and skews surface normals. Keep non-uniform scale on leaf meshes rather than container `Group` nodes.
 - **Gimbal lock with Euler angles**: Rotating near +/-90 degrees on the middle axis collapses two rotation axes together. Use `quaternion` methods (`setFromAxisAngle`, `slerp`) for arbitrary 3D orientations.
+
+## Version notes
+
+- **r188**: the global defaults `Object3D.DEFAULT_MATRIX_AUTO_UPDATE` and `Object3D.DEFAULT_MATRIX_WORLD_AUTO_UPDATE` are deprecated and warn on access. Set `matrixAutoUpdate` or `matrixWorldAutoUpdate` on each object instead.

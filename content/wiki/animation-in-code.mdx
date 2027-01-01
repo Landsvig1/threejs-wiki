@@ -1,31 +1,31 @@
 ---
 title: Animation in code
 summary: AnimationClips from keyframe tracks, AnimationMixer with Timer, cross-fades, morph targets, and when a plain render loop is the better tool.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/animation/AnimationMixer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationMixer.js
-  - title: three.js r187 src/animation/AnimationAction.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationAction.js
-  - title: three.js r187 src/animation/AnimationClip.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/AnimationClip.js
-  - title: three.js r187 src/animation/KeyframeTrack.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/KeyframeTrack.js
-  - title: three.js r187 src/animation/PropertyBinding.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/animation/PropertyBinding.js
-  - title: three.js r187 src/core/Timer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Timer.js
-  - title: three.js r187 src/core/Clock.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/core/Clock.js
-  - title: three.js r187 src/Three.Core.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/Three.Core.js
-  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
-  - title: three.js r187 src/objects/Mesh.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/objects/Mesh.js
-  - title: three.js r187 src/renderers/webgl/WebGLMorphtargets.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLMorphtargets.js
+  - title: three.js r188 src/animation/AnimationMixer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/AnimationMixer.js
+  - title: three.js r188 src/animation/AnimationAction.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/AnimationAction.js
+  - title: three.js r188 src/animation/AnimationClip.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/AnimationClip.js
+  - title: three.js r188 src/animation/KeyframeTrack.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/KeyframeTrack.js
+  - title: three.js r188 src/animation/PropertyBinding.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/animation/PropertyBinding.js
+  - title: three.js r188 src/core/Timer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Timer.js
+  - title: three.js r188 src/core/Clock.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/core/Clock.js
+  - title: three.js r188 src/Three.Core.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/Three.Core.js
+  - title: three.js r188 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r188 src/objects/Mesh.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/objects/Mesh.js
+  - title: three.js r188 src/renderers/webgl/WebGLMorphtargets.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLMorphtargets.js
 related: [scene-graph-and-transforms, procedural-geometry, renderer-setup, disposal-and-memory]
 tags: [animation, code]
 ---
@@ -43,7 +43,7 @@ The mixer does nothing until you call `mixer.update(deltaSeconds)` each frame. P
 
 Morph targets are a different mechanism: the geometry stores alternative vertex data, and `mesh.morphTargetInfluences[i]` blends them on the GPU. They enter the animation system only because a track can drive `morphTargetInfluences`.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -145,5 +145,6 @@ When not to use the mixer: a spinning fan, a bobbing pickup, a camera orbit, or 
 
 ## Version notes
 
-- **r179**: `THREE.Timer` moved into the core `three` module (`src/core/Timer.js`, exported from `Three.Core.js`). In r178 it existed only as the addon `examples/jsm/misc/Timer.js`; on r187 import it from `three`, not from addons.
+- **r179**: `THREE.Timer` moved into the core `three` module (`src/core/Timer.js`, exported from `Three.Core.js`). In r178 it existed only as the addon `examples/jsm/misc/Timer.js`; on r188 import it from `three`, not from addons.
 - **r183**: `THREE.Clock` is marked deprecated in favour of `Timer` (`@deprecated since r183` in `src/core/Clock.js`), and logs a warning. `Timer.getDelta()` does not advance state, so call `timer.update()` once per frame and read the delta as often as you like.
+- **r188**: a track whose index does not exist (a misspelled morph target name in `[...]`, or a wrong vector component) now logs "Trying to update property index for track ... but it wasn't found." and is skipped.

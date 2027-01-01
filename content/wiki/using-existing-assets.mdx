@@ -1,23 +1,23 @@
 ---
 title: Using existing assets
 summary: Finding CC0 and permissive assets, loading glTF with Draco, KTX2 and Meshopt, fixing imports in code, and optimizing with glTF Transform.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 examples/jsm/loaders/GLTFLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
-  - title: three.js r187 examples/jsm/loaders/DRACOLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/DRACOLoader.js
-  - title: three.js r187 examples/jsm/loaders/KTX2Loader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/KTX2Loader.js
-  - title: three.js r187 examples/jsm/libs/meshopt_decoder.module.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/meshopt_decoder.module.js
-  - title: three.js r187 examples/jsm/libs/basis/README.md
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/basis/README.md
-  - title: three.js r187 examples/jsm/libs/draco/README.md
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/draco/README.md
-  - title: three.js r187 src/math/Box3.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/math/Box3.js
+  - title: three.js r188 examples/jsm/loaders/GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r188 examples/jsm/loaders/DRACOLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/DRACOLoader.js
+  - title: three.js r188 examples/jsm/loaders/KTX2Loader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/KTX2Loader.js
+  - title: three.js r188 examples/jsm/libs/meshopt_decoder.module.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/libs/meshopt_decoder.module.js
+  - title: three.js r188 examples/jsm/libs/basis/README.md
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/libs/basis/README.md
+  - title: three.js r188 examples/jsm/libs/draco/README.md
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/libs/draco/README.md
+  - title: three.js r188 src/math/Box3.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/math/Box3.js
   - title: glTF Transform CLI documentation
     url: https://gltf-transform.dev/cli
   - title: Poly Haven license
@@ -40,7 +40,7 @@ An existing asset is a bundle of three things: geometry, materials and a legal s
 - **Technical**: a model made for another engine has its own scale, pivot, texture conventions and polygon budget. Assume nothing until you have measured it.
 - **Delivery**: glTF is the format to ask for. Geometry can be compressed with Draco or Meshopt, textures with KTX2 (Basis Universal), and each of those needs a decoder on the client.
 
-## In code (r187)
+## In code (r188)
 
 ### Where assets come from, and what the licences mean
 
@@ -83,7 +83,7 @@ scene.add(gltf.scene);
 
 The decoder files ship inside the package: Draco in `three/examples/jsm/libs/draco/` (with a `gltf/` variant matching the glTF extension; either works with `DRACOLoader`) and the Basis transcoder (`basis_transcoder.js` and `.wasm`) in `three/examples/jsm/libs/basis/`. With a bundler, copy those folders into your public directory and point the paths at them. The Meshopt decoder is a plain module import, so it needs no path.
 
-Create one `KTX2Loader` and reuse it. A second active instance logs a warning in r187 because each one loads a transcoder and allocates workers. When you are done, call `ktx2.dispose()` and `draco.dispose()`.
+Create one `KTX2Loader` and reuse it. A second active instance logs a warning in r188 because each one loads a transcoder and allocates workers. When you are done, call `ktx2.dispose()` and `draco.dispose()`.
 
 ### Inspecting and fixing an asset
 
@@ -138,6 +138,6 @@ gltf-transform optimize chair.glb chair-ktx.glb --compress draco --texture-compr
 
 ## Version notes
 
-- Draco, Meshopt and KTX2 support in `GLTFLoader` is listed in the r187 loader header, along with `EXT_texture_webp` and `EXT_texture_avif`.
+- Draco, Meshopt and KTX2 support in `GLTFLoader` is listed in the r188 loader header, along with `EXT_texture_webp` and `EXT_texture_avif`.
 - The Draco, Basis and Meshopt decoders in `examples/jsm/libs` are versioned with three.js; keep your copied `/vendor` folders in step when you upgrade.
 - glTF Transform option defaults can change between its releases. Re-check `--help` for the version you run.

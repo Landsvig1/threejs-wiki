@@ -1,20 +1,20 @@
 ---
 title: glTF export from Blender
-summary: Export GLB assets from Blender 5.2.3 with modifiers applied, Y-up conversion, Draco or meshopt compression, and load them in three.js r187.
-three: r187
+summary: Export GLB assets from Blender 5.2.3 with modifiers applied, Y-up conversion, Draco or meshopt compression, and load them in three.js r188.
+three: r188
 blender: 5.2.3
-verified: 2026-12-06
+verified: 2027-01-01
 sources:
   - title: Khronos glTF 2.0 Specification
     url: https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html
   - title: Blender 5.2 Manual - glTF 2.0 Importer/Exporter
     url: https://docs.blender.org/manual/en/5.2/addons/import_export/scene_gltf2.html
-  - title: three.js r187 GLTFLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/GLTFLoader.js
-  - title: three.js r187 DRACOLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/DRACOLoader.js
-  - title: three.js r187 meshopt_decoder.module.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/libs/meshopt_decoder.module.js
+  - title: three.js r188 GLTFLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/GLTFLoader.js
+  - title: three.js r188 DRACOLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/DRACOLoader.js
+  - title: three.js r188 meshopt_decoder.module.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/libs/meshopt_decoder.module.js
 related: [blender-headless-scripting, baked-lighting-pipeline, scene-graph-and-transforms, disposal-and-memory]
 tags: [blender, gltf, glb, compression]
 ---
@@ -30,7 +30,7 @@ Two coordinate systems meet at the exporter boundary:
 
 Blender object, mesh, and material names carry into the glTF hierarchy and become `Object3D.name` and `Material.name` in `gltf.scene`, which lets you query parts with `gltf.scene.getObjectByName('Door')`.
 
-## In code (r187)
+## In code (r188)
 
 Exporting a GLB from Blender 5.2.3 with modifiers applied and Draco compression enabled:
 
@@ -52,7 +52,7 @@ bpy.ops.export_scene.gltf(
 
 For meshopt compression instead of Draco, Blender 5.2.3 also ships native MeshOptimizer support via `export_meshopt_compression_enable=True` and `export_meshopt_extension='EXT_meshopt_compression'` (or `'KHR_meshopt_compression'`). Use `export_materials='NONE'` when you plan to assign your own material or baked lightmap in three.js.
 
-Loading the exported `.glb` in three.js r187 with both decoders configured:
+Loading the exported `.glb` in three.js r188 with both decoders configured:
 
 ```js
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
@@ -85,4 +85,4 @@ dracoLoader.dispose(); // Free Web Worker pool once all Draco models have loaded
 
 - **Blender 4.2+**: `export_colors` replaced by `export_vertex_color` on `bpy.ops.export_scene.gltf`.
 - **Blender 5.2.3 LTS**: includes native `libbf_intern_draco_bridge` and `libbf_intern_meshopt_bridge` (`export_meshopt_compression_enable`, `export_meshopt_extension`), and `export_image_format` supports `'AUTO'`, `'JPEG'`, `'WEBP'`, and `'NONE'`.
-- **three.js r187**: `GLTFLoader` supports both `EXT_meshopt_compression` and `KHR_meshopt_compression` via `setMeshoptDecoder(MeshoptDecoder)` and Draco via `setDRACOLoader(dracoLoader)`.
+- **three.js r188**: `GLTFLoader` supports both `EXT_meshopt_compression` and `KHR_meshopt_compression` via `setMeshoptDecoder(MeshoptDecoder)` and Draco via `setDRACOLoader(dracoLoader)`.

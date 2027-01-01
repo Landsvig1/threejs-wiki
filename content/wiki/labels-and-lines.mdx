@@ -1,23 +1,23 @@
 ---
 title: Labels and thick lines
 summary: HTML labels with CSS2DRenderer, sprite labels from a CanvasTexture, and Line2/LineMaterial for lines wider than 1 px (LineBasicMaterial linewidth is ignored).
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 examples/jsm/renderers/CSS2DRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/renderers/CSS2DRenderer.js
-  - title: three.js r187 examples/jsm/renderers/CSS3DRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/renderers/CSS3DRenderer.js
-  - title: three.js r187 src/materials/SpriteMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/SpriteMaterial.js
-  - title: three.js r187 src/materials/LineBasicMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/LineBasicMaterial.js
-  - title: three.js r187 examples/jsm/lines/LineMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineMaterial.js
-  - title: three.js r187 examples/jsm/lines/LineSegments2.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineSegments2.js
-  - title: three.js r187 examples/jsm/lines/LineGeometry.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/lines/LineGeometry.js
+  - title: three.js r188 examples/jsm/renderers/CSS2DRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/renderers/CSS2DRenderer.js
+  - title: three.js r188 examples/jsm/renderers/CSS3DRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/renderers/CSS3DRenderer.js
+  - title: three.js r188 src/materials/SpriteMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/SpriteMaterial.js
+  - title: three.js r188 src/materials/LineBasicMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/LineBasicMaterial.js
+  - title: three.js r188 examples/jsm/lines/LineMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/lines/LineMaterial.js
+  - title: three.js r188 examples/jsm/lines/LineSegments2.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/lines/LineSegments2.js
+  - title: three.js r188 examples/jsm/lines/LineGeometry.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/lines/LineGeometry.js
 related: [scene-graph-and-transforms, renderer-setup, raycasting-and-picking, disposal-and-memory, procedural-textures]
 tags: [ui, labels, lines]
 ---
@@ -28,9 +28,9 @@ Two separate problems that share one page because they both look like "just draw
 
 **Text.** WebGL has no text primitive. Either you put real HTML on top of the canvas and let the browser lay it out (crisp, selectable, styleable, cheap for tens of items), or you rasterize text into a texture and draw it in the scene (depth-tested, lives inside the 3D image, expensive for hundreds because every label is a texture).
 
-**Lines.** WebGL line primitives are always one device pixel wide. `LineBasicMaterial.linewidth` exists on the class, but in r187 its doc says it can only be used with `SVGRenderer`, and WebGL and WebGPU ignore it. Thick lines are drawn as screen-facing quads by a different material.
+**Lines.** WebGL line primitives are always one device pixel wide. `LineBasicMaterial.linewidth` exists on the class, but in r188 its doc says it can only be used with `SVGRenderer`, and WebGL and WebGPU ignore it. Thick lines are drawn as screen-facing quads by a different material.
 
-## In code (r187)
+## In code (r188)
 
 ### HTML labels with CSS2DRenderer
 
@@ -147,4 +147,4 @@ scene.add(line);
 
 ## Version notes
 
-All APIs above were read from the r187 source. The r187 `LineBasicMaterial.linewidth` doc states that WebGL and WebGPU ignore the property and render lines one pixel wide. `LineSegments2.onBeforeRender` already updated `resolution` from the viewport in r177 through r186 (present in each of those files), so the automatic update is not new.
+All APIs above were read from the r188 source. The r188 `LineBasicMaterial.linewidth` doc states that WebGL and WebGPU ignore the property and render lines one pixel wide. `LineSegments2.onBeforeRender` already updated `resolution` from the viewport in r177 through r186 (present in each of those files), so the automatic update is not new.
