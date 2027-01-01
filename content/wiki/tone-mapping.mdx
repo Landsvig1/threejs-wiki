@@ -1,19 +1,19 @@
 ---
 title: Tone mapping
 summary: Mapping HDR linear lighting into displayable SDR range with ACESFilmic, AgX, and Neutral, plus exposure and baked-lighting interaction.
-three: r187
-verified: 2026-12-07
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/constants.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
-  - title: three.js r187 src/materials/Material.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/Material.js
-  - title: three.js r187 src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
-  - title: three.js r187 examples/jsm/postprocessing/OutputPass.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/postprocessing/OutputPass.js
+  - title: three.js r188 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+  - title: three.js r188 src/materials/Material.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/Material.js
+  - title: three.js r188 src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/shaders/ShaderChunk/tonemapping_pars_fragment.glsl.js
+  - title: three.js r188 examples/jsm/postprocessing/OutputPass.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/postprocessing/OutputPass.js
   - title: three.js docs - WebGLRenderer
     url: https://threejs.org/docs/pages/WebGLRenderer.html
 related: [color-management, materials-pbr, baked-lighting-pipeline]
@@ -36,7 +36,7 @@ Three tone-mapping operators cover almost all modern work:
 
 When you bake lighting in Blender into a float image and export it to PNG or WebP with "Save as Render" (`img.save_render()`), Blender applies its view transform (such as AgX) on export. Leaving `material.toneMapped = true` (the `Material` default) on an unlit `MeshBasicMaterial` displaying that texture runs three.js tone mapping a second time, crushing shadows and dulling highlights. Set `toneMapped: false` on materials displaying pre-tone-mapped baked textures, or bake to linear HDR (`.exr`) if you want three.js to control exposure and tone mapping at runtime.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';

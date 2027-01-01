@@ -1,33 +1,33 @@
 ---
 title: Lights and shadows
 summary: Light types, physical light units since r155, shadow map types, bias vs normalBias, and fitting the directional shadow frustum.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/constants.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
-  - title: three.js r187 src/renderers/webgl/WebGLShadowMap.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js
-  - title: three.js r187 src/lights/LightShadow.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/LightShadow.js
-  - title: three.js r187 src/lights/DirectionalLightShadow.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLightShadow.js
-  - title: three.js r187 src/lights/PointLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/PointLight.js
-  - title: three.js r187 src/lights/DirectionalLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLight.js
-  - title: three.js r187 src/lights/SpotLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/SpotLight.js
-  - title: three.js r187 src/lights/RectAreaLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/RectAreaLight.js
-  - title: three.js r187 src/lights/AmbientLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/AmbientLight.js
-  - title: three.js r187 src/lights/HemisphereLight.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/HemisphereLight.js
-  - title: three.js r187 src/lights/LightProbe.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/LightProbe.js
-  - title: three.js r187 src/helpers/CameraHelper.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/helpers/CameraHelper.js
+  - title: three.js r188 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
+  - title: three.js r188 src/renderers/webgl/WebGLShadowMap.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLShadowMap.js
+  - title: three.js r188 src/lights/LightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/LightShadow.js
+  - title: three.js r188 src/lights/DirectionalLightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/DirectionalLightShadow.js
+  - title: three.js r188 src/lights/PointLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/PointLight.js
+  - title: three.js r188 src/lights/DirectionalLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/DirectionalLight.js
+  - title: three.js r188 src/lights/SpotLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/SpotLight.js
+  - title: three.js r188 src/lights/RectAreaLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/RectAreaLight.js
+  - title: three.js r188 src/lights/AmbientLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/AmbientLight.js
+  - title: three.js r188 src/lights/HemisphereLight.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/HemisphereLight.js
+  - title: three.js r188 src/lights/LightProbe.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/LightProbe.js
+  - title: three.js r188 src/helpers/CameraHelper.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/helpers/CameraHelper.js
   - title: three.js docs - DirectionalLightShadow
     url: https://threejs.org/docs/pages/DirectionalLightShadow.html
 related: [materials-pbr, tone-mapping]
@@ -36,7 +36,7 @@ tags: [lighting, shadows]
 
 ## Mental model
 
-three.js provides six common direct/fill light types (plus `LightProbe` for spherical-harmonics diffuse IBL), each with different cost and shadow support:
+three.js provides six common direct/fill light types, each with different cost and shadow support:
 
 - **Fill lights (no shadows)**: `AmbientLight` (uniform omnidirectional fill) and `HemisphereLight` (sky-to-ground gradient).
 - **Shadow-casting lights**: `DirectionalLight` (parallel rays like the sun, uses an `OrthographicCamera` shadow frustum), `SpotLight` (cone with `angle` and `penumbra`, uses a `PerspectiveCamera` frustum), and `PointLight` (omnidirectional, renders a 6-face cube shadow map, making it the most expensive).
@@ -50,7 +50,7 @@ Shadows work by rendering the scene from the light's point of view into a depth 
 - **`shadow.bias` and `shadow.normalBias`**: Depth precision limits cause surfaces to shadow themselves ("shadow acne", visible as striped moire patterns). A small negative `bias` (such as `-0.0005`) offsets depth along the light ray, while `normalBias` (such as `0.02`) offsets sample positions along the surface normal. Too much `bias` detaches shadows from object bases ("peter panning").
 - **Frustum fitting**: `DirectionalLightShadow` defaults to an orthographic box of `[-5, 5]` on X and Y (`near: 0.5`, `far: 500`). Anything outside that box casts no shadows, while making the box huge wastes texels and makes shadow edges blocky. Fit `left`, `right`, `top`, `bottom`, `near`, and `far` tightly around your playable area.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
@@ -95,3 +95,4 @@ const shadowHelper = new THREE.CameraHelper(sun.shadow.camera);
 - **r155**: Legacy lighting was disabled by default (`useLegacyLights` was removed in **r165**), making `decay = 2` on `PointLight`/`SpotLight` active by default and removing the hidden `Math.PI` intensity multiplier.
 - **r182**: `PCFSoftShadowMap` was deprecated on `WebGLRenderer` as `PCFShadowMap` became soft.
 - **r186**: `PCFSoftShadowMap` was removed in `WebGLShadowMap` (kept only as a `@deprecated` constant that warns and falls back to `PCFShadowMap`).
+- **r188**: `LightProbe` is deprecated and no longer evaluated by either renderer. For indirect diffuse light, use `scene.environment` or a probe grid, see [real-time lighting](/wiki/realtime-lighting-without-baking).

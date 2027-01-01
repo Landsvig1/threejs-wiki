@@ -1,19 +1,19 @@
 ---
 title: Cascaded shadow maps
-summary: Why one directional shadow camera blurs on large scenes, how CSM splits the view into cascades, the r187 CSM options, and a cheaper single-camera fit.
-three: r187
-verified: 2026-12-07
+summary: Why one directional shadow camera blurs on large scenes, how CSM splits the view into cascades, the r188 CSM options, and a cheaper single-camera fit.
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 examples/jsm/csm/CSM.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSM.js
-  - title: three.js r187 examples/jsm/csm/CSMHelper.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSMHelper.js
-  - title: three.js r187 examples/jsm/csm/CSMShader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/csm/CSMShader.js
-  - title: three.js r187 src/renderers/webgl/WebGLShadowMap.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/webgl/WebGLShadowMap.js
-  - title: three.js r187 src/lights/DirectionalLightShadow.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/lights/DirectionalLightShadow.js
+  - title: three.js r188 examples/jsm/csm/CSM.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSM.js
+  - title: three.js r188 examples/jsm/csm/CSMHelper.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMHelper.js
+  - title: three.js r188 examples/jsm/csm/CSMShader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMShader.js
+  - title: three.js r188 src/renderers/webgl/WebGLShadowMap.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/webgl/WebGLShadowMap.js
+  - title: three.js r188 src/lights/DirectionalLightShadow.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/lights/DirectionalLightShadow.js
 related: [lights-and-shadows, realtime-lighting-without-baking, renderer-setup]
 tags: [shadows, lighting, performance]
 ---
@@ -26,7 +26,7 @@ The root problem is that a camera needs fine shadow detail near it and almost no
 
 Cost scales with cascade count: each cascade is a full extra depth pass of the shadow casters, plus extra shadow-map samples in the fragment shader.
 
-## In code (r187)
+## In code (r188)
 
 CSM lives in the addons and works with `WebGLRenderer` only (the file states WebGPU uses `CSMShadowNode`).
 
@@ -110,4 +110,5 @@ If the visible area is only moderately large, one shadow camera fitted to the vi
 
 - **r182**: `PCFSoftShadowMap` is deprecated and falls back to `PCFShadowMap` with a warning (`PCFShadowMap` itself became soft).
 - **r186**: the warning text changes to "has been removed"; behaviour is unchanged. Do not set `PCFSoftShadowMap` for CSM.
-All names and defaults above are read from the r187 source (`CSM.js` constructor and its `Data` typedef). The doc comment on `lightFar` in r187 is mislabelled `lightNear` in the typedef; the constructor default for `lightFar` is `2000`.
+- **r188**: with `fade` on, the margin that enlarges the shadow bounds now uses `min(camera.far, maxFar)`. Before, it used the larger of the two, so the default `maxFar` of 100000 made the margin far too big.
+All names and defaults above are read from the r188 source (`CSM.js` constructor and its `Data` typedef). The doc comment on `lightFar` in r188 is mislabelled `lightNear` in the typedef; the constructor default for `lightFar` is `2000`.

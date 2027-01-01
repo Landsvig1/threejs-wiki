@@ -1,27 +1,27 @@
 ---
 title: PBR materials and environment maps
 summary: Using MeshStandardMaterial and MeshPhysicalMaterial, roughness/metalness workflows, environment maps, and when to pick Basic or Lambert.
-three: r187
-verified: 2026-12-06
+three: r188
+verified: 2027-01-01
 sources:
-  - title: three.js r187 src/materials/MeshStandardMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshStandardMaterial.js
-  - title: three.js r187 src/materials/MeshPhysicalMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshPhysicalMaterial.js
-  - title: three.js r187 src/scenes/Scene.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/scenes/Scene.js
-  - title: three.js r187 src/extras/PMREMGenerator.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/extras/PMREMGenerator.js
-  - title: three.js r187 src/materials/MeshBasicMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshBasicMaterial.js
-  - title: three.js r187 src/materials/MeshLambertMaterial.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/materials/MeshLambertMaterial.js
-  - title: three.js r187 src/renderers/WebGLRenderer.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/renderers/WebGLRenderer.js
-  - title: three.js r187 examples/jsm/environments/RoomEnvironment.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/environments/RoomEnvironment.js
-  - title: three.js r187 examples/jsm/loaders/HDRLoader.js
-    url: https://github.com/mrdoob/three.js/blob/r187/examples/jsm/loaders/HDRLoader.js
+  - title: three.js r188 src/materials/MeshStandardMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshStandardMaterial.js
+  - title: three.js r188 src/materials/MeshPhysicalMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshPhysicalMaterial.js
+  - title: three.js r188 src/scenes/Scene.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/scenes/Scene.js
+  - title: three.js r188 src/extras/PMREMGenerator.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/extras/PMREMGenerator.js
+  - title: three.js r188 src/materials/MeshBasicMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshBasicMaterial.js
+  - title: three.js r188 src/materials/MeshLambertMaterial.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/materials/MeshLambertMaterial.js
+  - title: three.js r188 src/renderers/WebGLRenderer.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/renderers/WebGLRenderer.js
+  - title: three.js r188 examples/jsm/environments/RoomEnvironment.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/environments/RoomEnvironment.js
+  - title: three.js r188 examples/jsm/loaders/HDRLoader.js
+    url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/loaders/HDRLoader.js
   - title: three.js docs - MeshStandardMaterial
     url: https://threejs.org/docs/pages/MeshStandardMaterial.html
 related: [color-management, tone-mapping, lights-and-shadows]
@@ -42,9 +42,9 @@ Because conductors reflect their surroundings rather than diffusing direct light
 When you do not need PBR reflections:
 
 - **`MeshBasicMaterial`**: completely unlit, ignores direct lights and `scene.environment` (though it can still sample an explicit `material.envMap`). Best for baked-lighting scenes, wireframes, skyboxes, and debug helpers.
-- **`MeshLambertMaterial`**: cheap non-PBR Gouraud/diffuse shading without GGX microfacet specular (still supports simple `envMap` / `scene.environment` reflections via `combine` and `reflectivity`). Useful for low-cost stylized or mobile meshes.
+- **`MeshLambertMaterial`**: cheap non-PBR diffuse shading without GGX microfacet specular (still supports simple `envMap` / `scene.environment` reflections via `combine` and `reflectivity`). Useful for low-cost stylized or mobile meshes.
 
-## In code (r187)
+## In code (r188)
 
 ```js
 import * as THREE from 'three';
