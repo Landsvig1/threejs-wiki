@@ -26,7 +26,7 @@ Shipping a Vite + Three.js r188 game inside Electron with `win.loadFile('dist/in
 2. `AudioContext.audioWorklet.addModule('/audio/worklets/crowd-bed.processor.js')` requires a secure origin and valid JavaScript MIME type.
 3. `SharedArrayBuffer` (used by off-thread simulation workers) stays disabled unless `window.crossOriginIsolated === true`, which requires HTTP response headers (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`).
 
-Registering a privileged custom scheme (`app://ossuary/`) before `app.whenReady()` and serving `dist/` through `protocol.handle()` turns Electron's local bundle into a secure, cross-origin-isolated origin with zero local HTTP server port conflicts.
+Registering a privileged custom scheme (`app://game/`) before `app.whenReady()` and serving `dist/` through `protocol.handle()` turns Electron's local bundle into a secure, cross-origin-isolated origin with zero local HTTP server port conflicts.
 
 ## In code (r188)
 
@@ -38,7 +38,7 @@ Keeping scheme constants, MIME mappings, isolation headers, and traversal blocki
 const path = require('node:path');
 
 const APP_SCHEME = 'app';
-const APP_HOST = 'ossuary';
+const APP_HOST = 'game';
 
 const ISOLATION_HEADERS = Object.freeze({
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -94,13 +94,13 @@ protocol.registerSchemesAsPrivileged([
 ]);
 ```
 
-Inside `protocol.handle(APP_SCHEME, ...)`, reject non-matching hostnames and `null` resolved paths with HTTP `403`, read the file from `dist/`, set `Content-Type` from `MIME_TYPES`, attach `ISOLATION_HEADERS`, and load `app://ossuary/index.html` instead of `win.loadFile()`.
+Inside `protocol.handle(APP_SCHEME, ...)`, reject non-matching hostnames and `null` resolved paths with HTTP `403`, read the file from `dist/`, set `Content-Type` from `MIME_TYPES`, attach `ISOLATION_HEADERS`, and load `app://game/index.html` instead of `win.loadFile()`.
 
 ### 3. Renderer verification invariants
 
 Inside the real Electron window:
 
-- `location.origin === 'app://ossuary'`
+- `location.origin === 'app://game'`
 - `window.crossOriginIsolated === true`
 - `typeof SharedArrayBuffer === 'function'`
 - `CrowdAudioWorklet` connects in `'worklet'` mode (not `'fallback'`)
@@ -112,7 +112,7 @@ Inside the real Electron window:
 - **Prefix check without `path.sep`**: Checking `resolved.startsWith(root)` allows a sibling directory named `dist-private` to match `dist`. Always check `resolved.startsWith(root + path.sep)`.
 - **Ignoring encoded backslashes and null bytes**: On POSIX, `path.resolve(root, '..\\package.json')` does not treat `\` as a directory separator, and `%00` can sneak into decoded paths. Reject `'\0'`, `'\\'`, and any `'..'` segment after `decodeURIComponent()`.
 - **Chromium URL dot-segment normalization during negative tests**: In renderer tests, `fetch('/%2e%2e/package.json')` is normalized by WHATWG URL parsing before reaching `protocol.handle()`, returning `404` when `dist/package.json` does not exist. Test both the renderer HTTP status (`403` or `404`) and `resolveDistFilePath('/%2e%2e/package.json') === null` directly in Node.
-- **Sidecar `extraResources` path shadowing**: When packaging with `electron-builder` and `asar: true`, binaries and models placed in `extraResources` (`resources/bin` -> `bin`, `resources/models` -> `models`) live under `process.resourcesPath`, not inside `app.asar`. Always include `process.resourcesPath` in sidecar discovery and guard `llamaSidecar.start()` behind an opt-out env var (`OSSUARY_DISABLE_SIDECAR=1`) for fast desktop smoke runs.
+- **Sidecar `extraResources` path shadowing**: When packaging with `electron-builder` and `asar: true`, binaries and models placed in `extraResources` (`resources/bin` -> `bin`, `resources/models` -> `models`) live under `process.resourcesPath`, not inside `app.asar`. Always include `process.resourcesPath` in sidecar discovery and guard `llamaSidecar.start()` behind an opt-out env var (`GAME_DISABLE_SIDECAR=1`) for fast desktop smoke runs.
 
 ## Version notes
 
