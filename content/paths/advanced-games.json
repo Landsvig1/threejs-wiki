@@ -1,0 +1,12 @@
+{
+  "slug": "advanced-games",
+  "title": "Advanced games",
+  "summary": "Foundations and polish first, then crowds at scale and the physics, netcode and platform systems behind a shipped game.",
+  "audience": "Developers building a real three.js r188 game with crowds, physics or multiplayer.",
+  "courses": [
+    "foundations",
+    "polish-and-interaction",
+    "crowds-at-scale",
+    "advanced-game-systems"
+  ]
+}

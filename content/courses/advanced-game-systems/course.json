@@ -1,0 +1,141 @@
+{
+  "slug": "advanced-game-systems",
+  "title": "Advanced game systems",
+  "summary": "Physics, rollback netcode, platform packaging and the rendering pitfalls that only show up in real games, on three.js r188.",
+  "level": "advanced",
+  "three": "r188",
+  "lessons": [
+    {
+      "id": "rapier",
+      "title": "Rapier3D physics and destruction",
+      "page": "rapier3d-wasm-heightfield-siege-destruction",
+      "goal": "Run Rapier3D WASM with a heightfield, destructible masonry and ragdolls without the broad-phase traps.",
+      "exercise": "Build a heightfield level, stack 200 blocks and knock them down; measure step time.",
+      "check": [
+        "Why can a heightfield end up transposed?",
+        "What wakes sleeping bodies in the broad phase?"
+      ]
+    },
+    {
+      "id": "rollback",
+      "title": "Deterministic rollback netcode",
+      "page": "deterministic-rollback-netcode-soa-crowd-sim",
+      "goal": "Decouple a pure SoA simulation from three.js so rollbacks stay deterministic and cheap.",
+      "exercise": "Snapshot and restore your sim for 8 ticks and verify the FNV-1a hash matches after rollback.",
+      "check": [
+        "Why must the sim contain zero THREE objects?",
+        "What makes polynomial LUT math deterministic across peers?"
+      ]
+    },
+    {
+      "id": "time-sync",
+      "title": "Time sync between rollback peers",
+      "page": "rollback-time-sync-between-browser-peers",
+      "goal": "Estimate peer clock imbalance from checksum ticks and cap how far ahead one peer may run.",
+      "exercise": "Simulate a peer running 100 ms ahead and show the correction bringing rollbacks down.",
+      "check": [
+        "Who pays when one peer runs ahead?",
+        "Why skip a tick instead of slowing the clock?"
+      ]
+    },
+    {
+      "id": "additive",
+      "title": "Additive blending and vertex color pitfalls",
+      "page": "additive-blending-alpha-and-vertex-color-pitfalls",
+      "goal": "Debug silent zero-alpha invisibility and black sibling meshes under vertexColors.",
+      "exercise": "Make an additive effect, break it with zero alpha, and find the cause from the shader alone.",
+      "check": [
+        "Why does AdditiveBlending hide zero-alpha fragments completely?",
+        "When is vColor a vec4 in r188?"
+      ]
+    },
+    {
+      "id": "emissive",
+      "title": "Emissive maps as masks",
+      "page": "emissive-map-tint-multiply-and-glint-mask",
+      "goal": "Read an emissive map as a mask when material.emissive tinting turns your color olive.",
+      "exercise": "Tint a teal emissive map warm, observe the olive result, then switch to mask-based coloring.",
+      "check": [
+        "What does material.emissive multiply?",
+        "When should the map be a mask instead of a color?"
+      ]
+    },
+    {
+      "id": "forward-cost",
+      "title": "Forward lighting cost on Retina GPUs",
+      "page": "forward-lighting-cost-on-retina-apple-gpu",
+      "goal": "Budget lights and samplers for a forward renderer at Retina resolution and time passes honestly.",
+      "exercise": "Count sampler units in your heaviest material and add dynamic resolution that works under vsync.",
+      "check": [
+        "What happens when a program exceeds the sampler limit?",
+        "Why does a scale-up rule never fire under vsync?"
+      ]
+    },
+    {
+      "id": "taa",
+      "title": "TAA without motion vectors",
+      "page": "taa-without-velocity-view-distance-in-history-alpha",
+      "goal": "Keep view distance in the history alpha so camera-only TAA does not make movers see-through.",
+      "exercise": "Add TAA to a scene with a moving mesh and compare history rejection with and without view distance.",
+      "check": [
+        "Why do movers blend with the floor behind them?",
+        "What does the history alpha store in this scheme?"
+      ]
+    },
+    {
+      "id": "webgpu-tsl",
+      "title": "WebGPU, TSL and compute",
+      "page": "webgpu-tsl-compute",
+      "goal": "Move from WebGL2 GLSL patching to WebGPURenderer, TSL node shaders and compute-driven draws.",
+      "exercise": "Port one onBeforeCompile effect to a TSL node material and compare the code.",
+      "check": [
+        "When is TSL the right tool and when is GLSL patching simpler?",
+        "What does a StorageBufferAttribute buy you?"
+      ]
+    },
+    {
+      "id": "dual-camera",
+      "title": "Dual cameras and FPS viewmodels",
+      "page": "dual-camera-fps-viewmodel-and-webaudio-lipsync",
+      "goal": "Toggle isometric and FPS cameras without viewmodel light wash or billboard blowup, with Web Audio lip-sync.",
+      "exercise": "Add an FPS viewmodel to an isometric scene and check lighting and scale in both cameras.",
+      "check": [
+        "Why does the viewmodel need its own camera and layers?",
+        "How does zero-alloc RMS lip-sync work?"
+      ]
+    },
+    {
+      "id": "voice-boss",
+      "title": "Voice-reactive LLM boss",
+      "page": "voice-reactive-llm-boss-and-whisper-sidecar",
+      "goal": "Drive a boss with a deterministic 60 Hz body and CPU-only LLM and whisper sidecars.",
+      "exercise": "Wire push-to-talk input to a local model and keep the game loop at 60 Hz while it thinks.",
+      "check": [
+        "Why must the body stay deterministic while the LLM is not?",
+        "What keeps the sidecars at zero VRAM impact?"
+      ]
+    },
+    {
+      "id": "electron",
+      "title": "Packaging for Steam with Electron",
+      "page": "electron-threejs-desktop",
+      "goal": "Ship a Vite + three.js game via Electron with deterministic renderer flags and atomic cloud saves.",
+      "exercise": "Package a minimal scene and verify the WebGL2 flags and save file behavior on restart.",
+      "check": [
+        "Why pin renderer flags for a Steam build?",
+        "What makes a save write atomic?"
+      ]
+    },
+    {
+      "id": "electron-protocol",
+      "title": "Electron custom protocol and COOP/COEP",
+      "page": "electron-custom-protocol-coop-coep-audioworklet",
+      "goal": "Replace file:// with a privileged app:// protocol so GLBs, AudioWorklet and SharedArrayBuffer work.",
+      "exercise": "Serve your build over app:// and verify crossOriginIsolated is true in the renderer.",
+      "check": [
+        "Why does file:// break SharedArrayBuffer?",
+        "Which headers does COOP/COEP require?"
+      ]
+    }
+  ]
+}

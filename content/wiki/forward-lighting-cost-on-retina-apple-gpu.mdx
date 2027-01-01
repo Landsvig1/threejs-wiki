@@ -9,7 +9,8 @@ sources:
   - title: three.js r188 CSMShader.js
     url: https://github.com/mrdoob/three.js/blob/r188/examples/jsm/csm/CSMShader.js
 related: [custom-shaders, materials-pbr]
-tags: [performance, lighting, shaders, apple-gpu]
+tags: [performance, lighting, shaders]
+keywords: [apple-gpu]
 ---
 
 ## Mental model
@@ -64,3 +65,9 @@ that holds, and clamp the longest sample so one load hitch is not three realloca
 `EXT_disjoint_timer_query_webgl2` exists, but a query spanning several command buffers
 adds up overlapping time and read up to 1.7 times the frame interval. Per pass queries
 all returned the same value. Time a render followed by a 1 pixel `readPixels` instead.
+
+## Version notes
+
+- Written against three.js r188 `WebGLRenderer` on ANGLE Metal. Sampler limits and
+  timer query behavior are driver and hardware properties, not three.js API, so
+  re-measure them when the target GPU or browser changes.

@@ -24,6 +24,30 @@ const dateSchema = z.preprocess(
     .refine((v) => !Number.isNaN(Date.parse(v)), "verified must be a valid date")
 );
 
+// Fixed tag taxonomy. Anything more specific goes in `keywords`, not a new
+// tag: the wiki index groups pages by tag, and free-form tags turned it into
+// 113 groups, 75 of them with a single page.
+export const WIKI_TAGS = [
+  "rendering",
+  "lighting",
+  "materials",
+  "shaders",
+  "performance",
+  "crowd",
+  "blender",
+  "gltf",
+  "animation",
+  "physics",
+  "netcode",
+  "platform",
+  "audio",
+  "interaction",
+  "geometry",
+  "textures",
+  "code",
+  "agents",
+] as const;
+
 export const wikiFrontmatterSchema = z.object({
   title: z.string().min(1, "title is required"),
   summary: z
@@ -35,7 +59,12 @@ export const wikiFrontmatterSchema = z.object({
   verified: dateSchema,
   sources: z.array(sourceSchema).min(1, "at least one source is required"),
   related: z.array(z.string().min(1)).optional().default([]),
-  tags: z.array(z.string().min(1)).optional().default([]),
+  tags: z
+    .array(z.enum(WIKI_TAGS))
+    .max(4, "at most 4 tags; put specifics in keywords")
+    .optional()
+    .default([]),
+  keywords: z.array(z.string().min(1)).optional().default([]),
 });
 
 export type WikiFrontmatter = z.infer<typeof wikiFrontmatterSchema>;

@@ -7,6 +7,7 @@ An open-source, version-pinned reference wiki for three.js (r188) and Blender (5
 ```bash
 npm install
 npm run validate
+npm run llms
 npm run dev
 ```
 
@@ -25,6 +26,13 @@ npm run start
 ```
 
 Set `CONTENT_DIR` to point the loader at an alternate content directory (defaults to `content`). Set `NEXT_PUBLIC_REPO_URL` to customize the "Edit on GitHub" link base URL.
+
+## For coding agents
+
+Start with `AGENTS.md` and `llms.txt` in the repository root. `llms.txt`
+lists every page, course and path with a one-line summary and is generated
+from the content frontmatter; regenerate it with `npm run llms` after any
+content change.
 
 ## Adding a wiki page
 

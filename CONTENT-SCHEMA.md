@@ -23,7 +23,8 @@ sources:                         # required, min 1; primary sources first
   - title: three.js r188 src/constants.js
     url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
 related: [tone-mapping]          # optional, slugs of other wiki pages
-tags: [rendering]                # optional
+tags: [rendering]                # optional, max 4, from the taxonomy below
+keywords: [gtao, ssao]           # optional, free-form specifics for search
 ---
 ```
 
@@ -34,6 +35,13 @@ Body, in this order (omit a section only if it truly has nothing):
 3. `## Pitfalls`: what breaks, how it looks on screen, how to spot it.
 4. `## Version notes`: what changed and in which release, if relevant.
 
+Tags come from a fixed taxonomy of 18: rendering, lighting, materials,
+shaders, performance, crowd, blender, gltf, animation, physics, netcode,
+platform, audio, interaction, geometry, textures, code, agents. Max 4 tags
+per page, most important first (the wiki index and llms.txt group by the
+first tag). Anything more specific goes in `keywords`, which is free-form
+and not used for grouping. Validation rejects tags outside the taxonomy.
+
 Rules:
 
 - Every API claim (names, defaults, release where something changed) must be traceable to an entry in `sources`. Prefer the tagged three.js source (`/blob/r188/...`), threejs.org docs, the Blender 5.2 manual or API docs.
@@ -41,6 +49,9 @@ Rules:
 - Plain Markdown in the body. No custom JSX components in v1.
 - No em or en dashes. Use hyphens, commas, colons, parentheses.
 - English.
+- Performance numbers (ms, fps) carry their measurement context: hardware,
+  browser and scene size, in the same sentence or parenthesis. A number
+  without context becomes an invented number for the next reader.
 
 ## Courses: `content/courses/<slug>/course.json`
 
@@ -93,3 +104,9 @@ A path is an ordered list of courses for one kind of learner. Like a course it h
 ## Progress
 
 Stored in the browser only (`localStorage` key `threejs-wiki:progress:v1`, value: map of `<course>/<lesson id>` to ISO completion date). No accounts, no backend.
+
+## Agent entry points
+
+`llms.txt` (repo root and `public/llms.txt`) and `AGENTS.md` are generated
+and maintained for coding agents. After any content change, run
+`npm run llms` and commit the regenerated files with the change.

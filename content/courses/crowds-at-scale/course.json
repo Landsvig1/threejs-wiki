@@ -1,0 +1,152 @@
+{
+  "slug": "crowds-at-scale",
+  "title": "Crowds at scale",
+  "summary": "Rig, bake and render thousands of animated units in three.js r188: skinned heroes up close, VAT and impostors far away, one draw call per tier.",
+  "level": "advanced",
+  "three": "r188",
+  "lessons": [
+    {
+      "id": "skinned-heroes",
+      "title": "Skinned armatures and NLA clips",
+      "page": "blender-5-skinned-armatures-nla-gltf",
+      "goal": "Export a rigged hero with several NLA clips from Blender 5.2.3 and clone it correctly in three.js.",
+      "exercise": "Export one rigged character with three clips as GLB, clone it five times with SkeletonUtils.clone and play a different clip on each.",
+      "check": [
+        "Why does a plain Object3D.clone break a SkinnedMesh?",
+        "What does SkeletonUtils.clone rebind?"
+      ]
+    },
+    {
+      "id": "non-humanoid",
+      "title": "Non-humanoid rigging traps",
+      "page": "blender-5-non-humanoid-rigging-and-glb-impostor-baking",
+      "goal": "Rig a non-humanoid creature without BMesh weight corruption and bake its impostor atlas from the GLB.",
+      "exercise": "Rig a four-legged creature, subdivide it, and check the deform weights before and after.",
+      "check": [
+        "Which BMesh operation corrupts deform weights?",
+        "Why bake impostors from the GLB instead of the .blend?"
+      ]
+    },
+    {
+      "id": "orm-baking",
+      "title": "PBR ORM baking for heroes",
+      "page": "blender-5-pbr-orm-baking-and-skinning-pitfalls",
+      "goal": "Bake metallic-safe albedo, tangent normals and a shared ORM map onto a one-draw-call rigged hero.",
+      "exercise": "Bake ORM for one hero and inspect it on a turntable in three.js before shipping it.",
+      "check": [
+        "Why does metallic albedo need special handling when baking?",
+        "Which channels does the glTF ORM map pack?"
+      ]
+    },
+    {
+      "id": "vertex-ao-army",
+      "title": "Vertex AO and BatchedMesh armies",
+      "page": "blender-cycles-vertex-ao-and-batched-army-lod",
+      "goal": "Bake Cycles AO into vertex colors and collapse a multi-species army into one BatchedMesh draw call.",
+      "exercise": "Bake vertex AO for two species and render 500 of them in one BatchedMesh; read the draw call count.",
+      "check": [
+        "Where does vertex AO live in the GLB?",
+        "When does BatchedMesh beat InstancedMesh for an army?"
+      ]
+    },
+    {
+      "id": "meshopt-names",
+      "title": "Meshopt without losing named parts",
+      "page": "gltf-transform-meshopt-preserving-named-libraries",
+      "goal": "Compress a modular kitbash GLB with meshopt while keeping named sub-meshes and vertex AO.",
+      "exercise": "Run gltf-transform optimize and meshopt on the same GLB and list which named nodes survive each.",
+      "check": [
+        "Why does optimize collapse a kitbash into one mesh?",
+        "What does meshopt preserve that optimize does not?"
+      ]
+    },
+    {
+      "id": "meshopt-quantization",
+      "title": "Meshopt quantization and extraction",
+      "page": "meshopt-quantization-and-geometry-extraction",
+      "goal": "Dequantize KHR_mesh_quantization attributes before merging or uploading geometry to BatchedMesh.",
+      "exercise": "Load a quantized GLB, extract one geometry, dequantize it and merge it with another mesh.",
+      "check": [
+        "What goes wrong if you call applyMatrix4 on quantized attributes?",
+        "Which attributes does KHR_mesh_quantization store as integers?"
+      ]
+    },
+    {
+      "id": "static-meshopt",
+      "title": "Static meshopt and material-clear pitfalls",
+      "page": "static-meshopt-quantization-and-blender-material-clear-pitfalls",
+      "goal": "Avoid miniature-swap bugs on InstancedMesh and stop Blender material clearing from wiping material indices.",
+      "exercise": "Instance a quantized static prop 100 times and check scale and materials on every instance.",
+      "check": [
+        "Why can a quantized InstancedMesh swap in miniature geometry?",
+        "What does mesh.materials.clear() destroy during baking?"
+      ]
+    },
+    {
+      "id": "impostors-vat",
+      "title": "Octahedral impostors and VAT",
+      "page": "octahedral-impostors-and-vat",
+      "goal": "Scale animated crowds past 5,000 units with three LOD tiers: skinned, VAT, impostors.",
+      "exercise": "Build the three tiers for one unit type and switch tiers by camera distance; measure draw calls per tier.",
+      "check": [
+        "Which tier carries animation, and how?",
+        "What does the impostor tier give up?"
+      ]
+    },
+    {
+      "id": "impostor-baker",
+      "title": "Baking impostor atlases in Blender",
+      "page": "octahedral-impostors-blender-5-baker",
+      "goal": "Bake a hemispherical octahedral impostor atlas with an ortho grid in headless Blender.",
+      "exercise": "Bake an atlas for one species and render it from eight angles in three.js; check the seams.",
+      "check": [
+        "Why an ortho grid instead of one render per view?",
+        "What must the normal pass store, and in which space?"
+      ]
+    },
+    {
+      "id": "vat-batched",
+      "title": "Vertex animation in one BatchedMesh",
+      "page": "vertex-animation-crowd-models-in-one-batchedmesh",
+      "goal": "Play clips and normals from one vertex animation texture for many-part rigs in a single draw.",
+      "exercise": "Cut one rig to under 2,000 triangles, bake its clips to a VAT and instance 1,000 copies.",
+      "check": [
+        "What triangle budget makes VAT crowds work?",
+        "Why store normals in the VAT too?"
+      ]
+    },
+    {
+      "id": "three-tier",
+      "title": "Three-tier crowd LOD in practice",
+      "page": "three-tier-crowd-lod-and-gltf-emissive-pitfall",
+      "goal": "Cut crowd draw calls across shadow and reflection passes and avoid the emissiveIntensity default trap.",
+      "exercise": "Profile a crowd scene with shadows on and off and count draw calls per pass.",
+      "check": [
+        "Why do shadow and reflection passes multiply crowd cost?",
+        "What is GLTFLoader's default emissiveIntensity trap?"
+      ]
+    },
+    {
+      "id": "soa-fastpath",
+      "title": "Invisible rigs and the SoA fast path",
+      "page": "invisible-skinned-rig-matrix-bloat-and-far-tier-soa-fastpath",
+      "goal": "Detach pooled SkinnedMesh rigs from the scene graph and route far crowds onto an SoA fast path.",
+      "exercise": "Pool 100 rigs, detach the invisible ones, and measure CPU sim time before and after.",
+      "check": [
+        "Why do invisible SkinnedMesh rigs still cost matrix updates?",
+        "What data layout does the far tier use?"
+      ]
+    },
+    {
+      "id": "webgpu-crowds",
+      "title": "WebGPU TSL compute crowds",
+      "page": "three-r188-webgpu-tsl-compute-crowds",
+      "goal": "Drive SoA crowds with TSL compute, indirect draw and GPUTimer on WebGPURenderer.",
+      "exercise": "Pack a crowd into one storage buffer and measure GPU ms with GPUTimer at two crowd sizes.",
+      "check": [
+        "How does drawIndexedIndirect get its count from compute?",
+        "What does GPUTimer resolve to in r188?"
+      ]
+    }
+  ]
+}
