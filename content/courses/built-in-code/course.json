@@ -1,9 +1,9 @@
 {
   "slug": "built-in-code",
   "title": "Built in code",
-  "summary": "Make geometry, textures, UVs, animation, lighting and shaders in three.js r187 without a modelling tool, then export the result as glTF.",
+  "summary": "Make geometry, textures, UVs, animation, lighting and shaders in three.js r188 without a modelling tool, then export the result as glTF.",
   "level": "intermediate",
-  "three": "r187",
+  "three": "r188",
   "lessons": [
     {
       "id": "geometry",
@@ -58,10 +58,10 @@
       "title": "Lighting without Blender",
       "page": "realtime-lighting-without-baking",
       "goal": "Light a scene well in real time, and bake lighting in the browser when the scene is static.",
-      "exercise": "Light a small diorama with an environment map, a hemisphere and a directional light. Then bake it with ProgressiveLightMap at load time and compare frame times.",
+      "exercise": "Light a small diorama with an environment map, a hemisphere and a directional light. Then switch to WebGPURenderer, bake it with ProgressiveLightMap at load time and compare frame times.",
       "check": [
         "What does screen-space AO cost compared to baked AO?",
-        "Does ProgressiveLightMap need a uv1 set from you in r187?",
+        "Does ProgressiveLightMap need a uv1 set from you in r188?",
         "When does baking in the browser pay off, and when does it not?"
       ]
     },

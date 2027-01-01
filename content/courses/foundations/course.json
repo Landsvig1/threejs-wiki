@@ -1,9 +1,9 @@
 {
   "slug": "foundations",
   "title": "Foundations",
-  "summary": "From an empty canvas to a lit, color-correct scene that stays fast and frees its memory, on three.js r187.",
+  "summary": "From an empty canvas to a lit, color-correct scene that stays fast and frees its memory, on three.js r188.",
   "level": "beginner",
-  "three": "r187",
+  "three": "r188",
   "lessons": [
     {
       "id": "renderer",

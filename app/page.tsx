@@ -10,7 +10,7 @@ export default function HomePage() {
       <section className="space-y-3">
         <h1 className="text-3xl font-bold tracking-tight">three.js wiki</h1>
         <p className="max-w-2xl text-[var(--muted)]">
-          An open-source, version-pinned reference wiki for three.js (r187) and
+          An open-source, version-pinned reference wiki for three.js (r188) and
           Blender (5.2.3 LTS), paired with structured courses built from the
           same pages.
         </p>

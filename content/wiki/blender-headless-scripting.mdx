@@ -39,7 +39,7 @@ Each flag serves a specific role in automation:
 
 To keep scripts idempotent across multiple files in a batch loop, reset Blender's data blocks at the start of each run with `bpy.ops.wm.read_factory_settings(use_empty=True)`. That clears default objects, cameras, and materials so leftovers from a previous iteration never leak into the next export.
 
-## In code (r187)
+## In code (r188)
 
 This Blender 5.2.3 script parses CLI arguments after `--`, resets the scene, generates a mesh with `bmesh`, assigns a Principled BSDF material, and applies rotation and scale:
 

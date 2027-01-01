@@ -44,7 +44,7 @@ export default function RootLayout({
 
         <footer className="border-t border-[var(--border)] text-xs text-[var(--muted)]">
           <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-2 px-4 py-4 sm:px-6">
-            <span>three.js wiki (r187)</span>
+            <span>three.js wiki (r188)</span>
             <span>Code: MIT. Content: CC BY 4.0.</span>
           </div>
         </footer>

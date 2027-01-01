@@ -4,7 +4,7 @@ Source of truth for every file under `content/`. The app validates against this 
 
 ## Versions this content is written against
 
-- three **0.187.0 (r187)**, `WebGLRenderer` unless a page says otherwise. ESM only: `import * as THREE from 'three'` and `three/addons/...`. Never `examples/js`, never global `THREE` scripts.
+- three **0.188.0 (r188)**, `WebGLRenderer` unless a page says otherwise. ESM only: `import * as THREE from 'three'` and `three/addons/...`. Never `examples/js`, never global `THREE` scripts.
 - Blender **5.2.3 LTS**.
 - If a fact only holds for a range, say so in the text ("since r162", "until r186"). three.js ships roughly every 58 days, so version-free claims rot.
 
@@ -16,12 +16,12 @@ One topic per page. Filename = slug (lowercase kebab-case).
 ---
 title: Color management          # required, sentence case
 summary: One sentence, max 160 chars, shown in lists and meta description.   # required
-three: r187                      # required; "n/a" only for pages with no three.js content
+three: r188                      # required; "n/a" only for pages with no three.js content
 blender: 5.2.3                   # required on Blender pages, omit elsewhere
 verified: 2026-12-06             # required, ISO date the claims were last checked
 sources:                         # required, min 1; primary sources first
-  - title: three.js r187 src/constants.js
-    url: https://github.com/mrdoob/three.js/blob/r187/src/constants.js
+  - title: three.js r188 src/constants.js
+    url: https://github.com/mrdoob/three.js/blob/r188/src/constants.js
 related: [tone-mapping]          # optional, slugs of other wiki pages
 tags: [rendering]                # optional
 ---
@@ -30,13 +30,13 @@ tags: [rendering]                # optional
 Body, in this order (omit a section only if it truly has nothing):
 
 1. `## Mental model`: the idea in plain words, version-independent. This is the durable part.
-2. `## In code (r187)`: minimal, runnable-shaped snippets. Fenced code blocks with a language (`ts`, `js`, `glsl`, `python`, `bash`).
+2. `## In code (r188)`: minimal, runnable-shaped snippets. Fenced code blocks with a language (`ts`, `js`, `glsl`, `python`, `bash`).
 3. `## Pitfalls`: what breaks, how it looks on screen, how to spot it.
 4. `## Version notes`: what changed and in which release, if relevant.
 
 Rules:
 
-- Every API claim (names, defaults, release where something changed) must be traceable to an entry in `sources`. Prefer the tagged three.js source (`/blob/r187/...`), threejs.org docs, the Blender 5.2 manual or API docs.
+- Every API claim (names, defaults, release where something changed) must be traceable to an entry in `sources`. Prefer the tagged three.js source (`/blob/r188/...`), threejs.org docs, the Blender 5.2 manual or API docs.
 - Original writing. Do not mirror the structure, lesson order or examples of any paid course (for example Three.js Journey).
 - Plain Markdown in the body. No custom JSX components in v1.
 - No em or en dashes. Use hyphens, commas, colons, parentheses.
@@ -52,7 +52,7 @@ A course is an ordered path through wiki pages. It holds no lesson text of its o
   "title": "Foundations",
   "summary": "One sentence.",
   "level": "beginner",
-  "three": "r187",
+  "three": "r188",
   "lessons": [
     {
       "id": "scene-graph",

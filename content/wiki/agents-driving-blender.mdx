@@ -30,9 +30,9 @@ Because an agent cannot see 3D output directly, pair every headless run with a v
 
 1. Run the headless Blender script to emit the `.glb` and a preview PNG render.
 2. Validate the `.glb` against the glTF 2.0 spec (`npx @gltf-transform/cli validate out/asset.glb` or Khronos `gltf-validator`) and check triangle and texture budgets (`inspect`).
-3. Inspect the rendered preview PNG visually (or a Playwright screenshot in three.js r187) to catch flipped normals, missing textures, or grounding errors.
+3. Inspect the rendered preview PNG visually (or a Playwright screenshot in three.js r188) to catch flipped normals, missing textures, or grounding errors.
 
-## In code (r187)
+## In code (r188)
 
 A headless verify step in Blender 5.2.3 renders a fast Cycles preview PNG right after exporting the `.glb`:
 

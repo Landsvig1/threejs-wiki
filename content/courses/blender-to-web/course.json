@@ -1,9 +1,9 @@
 {
   "slug": "blender-to-web",
   "title": "Blender to web, scripted",
-  "summary": "Generate, bake and export assets from Blender 5.2.3 by script and load them in three.js r187, with agents doing the clicking.",
+  "summary": "Generate, bake and export assets from Blender 5.2.3 by script and load them in three.js r188, with agents doing the clicking.",
   "level": "intermediate",
-  "three": "r187",
+  "three": "r188",
   "lessons": [
     {
       "id": "headless",

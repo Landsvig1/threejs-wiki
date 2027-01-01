@@ -30,7 +30,7 @@ export const wikiFrontmatterSchema = z.object({
     .string()
     .min(1, "summary is required")
     .max(160, "summary must be at most 160 characters"),
-  three: z.string().min(1, "three version is required (e.g. r187 or n/a)"),
+  three: z.string().min(1, "three version is required (e.g. r188 or n/a)"),
   blender: z.string().min(1).optional(),
   verified: dateSchema,
   sources: z.array(sourceSchema).min(1, "at least one source is required"),

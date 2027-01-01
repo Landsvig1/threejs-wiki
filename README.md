@@ -1,6 +1,6 @@
 # three.js wiki
 
-An open-source, version-pinned reference wiki for three.js (r187) and Blender (5.2.3 LTS), with a plug-and-play course runner. Content lives as files in git with no database, no CMS, and no runtime API calls.
+An open-source, version-pinned reference wiki for three.js (r188) and Blender (5.2.3 LTS), with a plug-and-play course runner. Content lives as files in git with no database, no CMS, and no runtime API calls.
 
 ## Development
 

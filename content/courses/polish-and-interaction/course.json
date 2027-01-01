@@ -1,9 +1,9 @@
 {
   "slug": "polish-and-interaction",
   "title": "Polish and interaction",
-  "summary": "Picking, post-processing, particles, large-scene shadows, labels and thick lines on three.js r187, whether your assets came from code or Blender.",
+  "summary": "Picking, post-processing, particles, large-scene shadows, labels and thick lines on three.js r188, whether your assets came from code or Blender.",
   "level": "intermediate",
-  "three": "r187",
+  "three": "r188",
   "lessons": [
     {
       "id": "picking",
